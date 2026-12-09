@@ -11,6 +11,7 @@ const chromeImportJs = fs.readFileSync(path.join(__dirname, 'chrome-tab-groups-i
 const bookmarksJs = fs.readFileSync(path.join(__dirname, 'bookmarks.js'), 'utf8');
 const tabPreviewJs = fs.readFileSync(path.join(__dirname, 'tab-preview.js'), 'utf8');
 const recentVisitsJs = fs.readFileSync(path.join(__dirname, 'recent-visits.js'), 'utf8');
+const searchUiJs = fs.readFileSync(path.join(__dirname, 'search-suggestions-ui.js'), 'utf8');
 // Bookmarks, the tab preview and recent visits live in their own classic
 // scripts now; source-level assertions run over all runtime files so the
 // split does not duplicate every expectation.
@@ -19,6 +20,7 @@ const runtimeJs = [
   bookmarksJs,
   tabPreviewJs,
   recentVisitsJs,
+  searchUiJs,
 ].join('\n');
 const themeJs = ['theme-math.js', 'theme-palettes.js', 'theme-controls.js']
   .map(file => fs.readFileSync(path.join(__dirname, file), 'utf8')).join('\n');

@@ -10,7 +10,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const runtimeJs = fs.readFileSync(path.join(__dirname, 'dashboard-runtime.js'), 'utf8');
+const runtimeJs = [
+  fs.readFileSync(path.join(__dirname, 'dashboard-runtime.js'), 'utf8'),
+  fs.readFileSync(path.join(__dirname, 'search-suggestions-ui.js'), 'utf8'),
+].join('\n');
 
 function extractFn(source, name) {
   const re = new RegExp(`(?:async\\s+)?function\\s+${name}\\s*\\(`);
