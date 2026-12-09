@@ -9,11 +9,14 @@ const appEntryJs = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 const backgroundJs = fs.readFileSync(path.join(__dirname, 'background.js'), 'utf8');
 const chromeImportJs = fs.readFileSync(path.join(__dirname, 'chrome-tab-groups-import.js'), 'utf8');
 const bookmarksJs = fs.readFileSync(path.join(__dirname, 'bookmarks.js'), 'utf8');
-// Bookmarks live in their own classic script now; source-level assertions run
-// over both files so the split does not duplicate every expectation.
+const tabPreviewJs = fs.readFileSync(path.join(__dirname, 'tab-preview.js'), 'utf8');
+// Bookmarks and the tab preview live in their own classic scripts now;
+// source-level assertions run over all runtime files so the split does not
+// duplicate every expectation.
 const runtimeJs = [
   fs.readFileSync(path.join(__dirname, 'dashboard-runtime.js'), 'utf8'),
   bookmarksJs,
+  tabPreviewJs,
 ].join('\n');
 const themeJs = ['theme-math.js', 'theme-palettes.js', 'theme-controls.js']
   .map(file => fs.readFileSync(path.join(__dirname, file), 'utf8')).join('\n');
