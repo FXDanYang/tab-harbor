@@ -621,6 +621,9 @@ function renderWatchGroupCard(session = {}) {
   const safeId = drawerEscapeAttr(id);
   const title = session?.name || 'Saved tabs';
   const safeTitle = drawerEscapeHtml ? drawerEscapeHtml(title) : title;
+  const isWorkspace = String(session?.source || '') === 'workspace';
+  const workspaceBadgeLabel = drawerTodoText('watchWorkspaceBadge', 'Workspace');
+  const safeWorkspaceBadge = drawerEscapeHtml ? drawerEscapeHtml(workspaceBadgeLabel) : workspaceBadgeLabel;
   const tabs = Array.isArray(session?.tabs) ? session.tabs : [];
   const isExpanded = expandedWatchGroupIds.has(id);
   const justSaved = highlightedWatchGroupId && highlightedWatchGroupId === id;
@@ -672,7 +675,7 @@ function renderWatchGroupCard(session = {}) {
     : '';
 
   return `
-    <article class="watch-group-card${isExpanded ? ' is-expanded' : ''}${justSaved ? ' is-just-saved' : ''}" data-saved-session-id="${safeId}">
+    <article class="watch-group-card${isExpanded ? ' is-expanded' : ''}${justSaved ? ' is-just-saved' : ''}${isWorkspace ? ' is-workspace' : ''}" data-saved-session-id="${safeId}">
       <div class="watch-group-header">
         <button class="watch-group-toggle" type="button" data-action="toggle-watch-group" data-saved-session-id="${safeId}"
           aria-expanded="${String(isExpanded)}">
@@ -680,6 +683,7 @@ function renderWatchGroupCard(session = {}) {
             <path stroke-linecap="round" stroke-linejoin="round" d="m8.25 4.5 7.5 7.5-7.5 7.5" />
           </svg>
           <span class="watch-group-title">${safeTitle}</span>
+          ${isWorkspace ? `<span class="watch-group-badge">${safeWorkspaceBadge}</span>` : ''}
           <span class="watch-group-count">${tabs.length}</span>
           ${safeMeta ? `<span class="watch-group-time">${safeMeta}</span>` : ''}
         </button>
@@ -746,10 +750,21 @@ async function renderReadingListPanel() {
 
   if (groupsWrapEl) {
     if (savedGroups.length) {
-      const groupsLabelText = drawerTodoText('watchGroupsSection', 'Saved groups');
-      const safeGroupsLabel = drawerEscapeHtml ? drawerEscapeHtml(groupsLabelText) : groupsLabelText;
+      const workspaces = savedGroups.filter(group => String(group?.source || '') === 'workspace');
+      const ordinaryGroups = savedGroups.filter(group => String(group?.source || '') !== 'workspace');
+      let groupsHtml = '';
+      if (workspaces.length) {
+        const workspacesLabelText = drawerTodoText('watchWorkspacesSection', 'Workspaces');
+        const safeWorkspacesLabel = drawerEscapeHtml ? drawerEscapeHtml(workspacesLabelText) : workspacesLabelText;
+        groupsHtml += `<div class="watch-section-label">${safeWorkspacesLabel}</div>${workspaces.map(renderWatchGroupCard).join('')}`;
+      }
+      if (ordinaryGroups.length) {
+        const groupsLabelText = drawerTodoText('watchGroupsSection', 'Saved groups');
+        const safeGroupsLabel = drawerEscapeHtml ? drawerEscapeHtml(groupsLabelText) : groupsLabelText;
+        groupsHtml += `<div class="watch-section-label">${safeGroupsLabel}</div>${ordinaryGroups.map(renderWatchGroupCard).join('')}`;
+      }
       groupsWrapEl.hidden = false;
-      groupsWrapEl.innerHTML = `<div class="watch-section-label">${safeGroupsLabel}</div>${savedGroups.map(renderWatchGroupCard).join('')}`;
+      groupsWrapEl.innerHTML = groupsHtml;
     } else {
       groupsWrapEl.hidden = true;
       groupsWrapEl.innerHTML = '';

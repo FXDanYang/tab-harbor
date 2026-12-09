@@ -8,6 +8,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 
 const {
+  annotateOpenElsewhere,
   assembleSuggestions,
   buildBookmarkSuggestions,
   buildHistorySuggestions,
@@ -164,4 +165,32 @@ test('assembleSuggestions includes bookmarks and recently closed and dedupes URL
   );
   assert.equal(deduped.length, 1);
   assert.equal(deduped[0].type, 'tab');
+});
+
+test('annotateOpenElsewhere marks rows open in another window only', () => {
+  const rows = [
+    { type: 'bookmark', url: 'https://shared.example/', title: 'Shared' },
+    { type: 'history', url: 'https://local.example/', title: 'Local' },
+    { type: 'tab', url: 'https://shared.example/', title: 'Current tab' },
+    { type: 'session', url: 'https://elsewhere.example/', title: 'Elsewhere' },
+  ];
+  const tabs = [
+    { id: 11, url: 'https://shared.example/', windowId: 2 },
+    { id: 12, url: 'https://local.example/', windowId: 1 },
+    { id: 13, url: 'https://elsewhere.example/', windowId: 3 },
+    { id: 14, url: 'https://elsewhere.example/', windowId: 4 },
+  ];
+  const out = annotateOpenElsewhere(rows, tabs, 1);
+  assert.equal(out[0].openElsewhere.tabId, 11);
+  assert.equal(out[1].openElsewhere, undefined);
+  assert.equal(out[2].openElsewhere, undefined);
+  assert.equal(out[3].openElsewhere.windowId, 3);
+  // The input rows are not mutated.
+  assert.equal(rows[0].openElsewhere, undefined);
+});
+
+test('annotateOpenElsewhere is a no-op without other-window tabs', () => {
+  const rows = [{ type: 'bookmark', url: 'https://a.example/' }];
+  assert.equal(annotateOpenElsewhere(rows, []).length, 1);
+  assert.equal(annotateOpenElsewhere(rows, [{ id: 1, url: 'https://a.example/', windowId: 7 }], 7)[0].openElsewhere, undefined);
 });

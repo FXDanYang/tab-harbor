@@ -568,6 +568,20 @@ html:lang(zh-CN) .hitokoto-text {
     text-align: right;
 }
 
+/* Cross-window radar: this suggestion is already open in another window. */
+.header-search-suggestion-badge {
+    flex: 0 0 auto;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--workspace-accent-border) 55%, transparent);
+    background: color-mix(in srgb, var(--workspace-accent-soft) 40%, transparent);
+    color: color-mix(in srgb, var(--ink) 62%, var(--muted) 38%);
+    font-size: 10px;
+    line-height: 1.5;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+}
+
 .header-search-hint {
     font-size: 11px;
     color: var(--muted);
@@ -1135,6 +1149,55 @@ body.quick-shortcut-list-dragging .quick-shortcut-open {
     padding-top: 14px;
     border-top: 1px solid
         color-mix(in srgb, var(--workspace-accent-border) 18%, transparent);
+}
+
+/* Fine-tuning disclosure: low-frequency sliders stay one click away. */
+.theme-menu-panel[data-advanced-open="false"] .theme-menu-section[data-advanced-section] {
+    display: none;
+}
+
+.theme-menu-advanced-toggle-row {
+    margin-top: 14px;
+    padding-top: 6px;
+    border-top: 1px solid
+        color-mix(in srgb, var(--workspace-accent-border) 18%, transparent);
+}
+
+.theme-menu-advanced-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 4px 2px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: var(--ui-font-11);
+    letter-spacing: 0.04em;
+    cursor: pointer;
+    transition: color 0.15s ease;
+}
+
+.theme-menu-advanced-toggle:hover,
+.theme-menu-advanced-toggle:focus-visible {
+    color: var(--ink);
+}
+
+.theme-menu-advanced-chevron {
+    width: 12px;
+    height: 12px;
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.theme-menu-advanced-toggle[aria-expanded="true"] .theme-menu-advanced-chevron {
+    transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .theme-menu-advanced-chevron {
+        transition: none;
+    }
 }
 
 .theme-menu-tabs {
@@ -3007,49 +3070,12 @@ body.page-chip-list-dragging .page-chip.is-selected:not(.is-dragging) {
     display: none !important;
 }
 
-.saved-tabs-page-header {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-    margin: 0 0 28px;
-    padding-bottom: 18px;
-    border-bottom: 1px solid
-        color-mix(in srgb, var(--warm-gray) 58%, transparent);
-}
-
-.saved-tabs-page-toolbar {
-    display: flex;
-    justify-content: flex-end;
-    min-height: 40px;
-}
-
-.saved-tabs-page-heading {
-    min-width: 0;
-}
-
-.saved-tabs-page-title {
-    font-family: var(--font-display);
-    font-size: var(--ui-font-40);
-    font-weight: 400;
-    line-height: 1;
-    color: var(--ink);
-}
-
-.saved-tabs-page-subtitle,
 .session-picker-subtitle {
     max-width: 560px;
     margin-top: 8px;
     color: color-mix(in srgb, var(--muted) 88%, var(--ink) 12%);
     font-size: var(--ui-font-13);
     line-height: 1.55;
-}
-
-.saved-tabs-page-actions {
-    display: flex;
-    align-items: center;
-    gap: 16px;
-    justify-content: flex-end;
-    min-height: 40px;
 }
 
 .workspace-tool-spacer {
@@ -4353,9 +4379,6 @@ body.entry-animations-enabled .nudge-banner {
 body.entry-animations-enabled .active-section .section-header {
     animation: fadeUp 0.5s ease 0.2s both;
 }
-body.entry-animations-enabled .abandoned-section .section-header {
-    animation: fadeUp 0.5s ease 0.45s both;
-}
 body.entry-animations-enabled footer {
     animation: fadeUp 0.5s ease 0.65s both;
 }
@@ -4894,15 +4917,9 @@ body.entry-animations-enabled .deferred-column .section-header {
     .theme-menu {
         width: min(320px, calc(100vw - 32px));
     }
-    .saved-tabs-page-header,
     .saved-session-card {
         grid-template-columns: 1fr;
     }
-    .saved-tabs-page-header {
-        flex-direction: column;
-        gap: 14px;
-    }
-    .saved-tabs-page-actions,
     .saved-session-actions {
         justify-content: flex-start;
     }
@@ -6919,9 +6936,53 @@ body.page-chip-drop-new-group .main-content {
 
 .bookmark-row-text {
     min-width: 0;
+    flex: 1 1 auto;
     display: flex;
     flex-direction: column;
     gap: 1px;
+}
+
+/* Quiet inline pin action; it only appears when the row is hovered or when
+   keyboard focus reaches it, so the bookmarks tree stays calm. */
+.bookmark-pin {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.bookmark-pin svg {
+    width: 13px;
+    height: 13px;
+}
+
+.bookmark-row:hover .bookmark-pin,
+.bookmark-pin:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.bookmark-pin:hover {
+    color: var(--ink);
+    background: color-mix(in srgb, var(--ink) 7%, transparent);
+}
+
+@media (hover: none) {
+    .bookmark-pin {
+        opacity: 0.72;
+        pointer-events: auto;
+    }
 }
 
 .bookmark-row-title {
@@ -6996,8 +7057,6 @@ body:is(.has-custom-background, .has-video-wallpaper) :is(
     .hitokoto-from,
     .section-header h2,
     .recent-visits-title,
-    .saved-tabs-page-title,
-    .saved-tabs-page-subtitle,
     .footer-stats .stat-num,
     .footer-stats .stat-label,
     .last-refresh
@@ -7576,6 +7635,17 @@ body.theme-tone-dark .left-drawer-shell {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+.watch-group-badge {
+    flex-shrink: 0;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--workspace-accent-border) 60%, transparent);
+    color: color-mix(in srgb, var(--ink) 66%, var(--muted) 34%);
+    font-size: 10px;
+    line-height: 1.5;
+    letter-spacing: 0.02em;
 }
 
 .watch-group-toggle:hover .watch-group-title {

@@ -72,7 +72,7 @@ function makeEnv() {
     'document', 'chrome', 'getTabIdValue', 'closeSearchSuggestions',
     'syncChromeTabGroupExpansionForTab', 'openOrFocusUrl',
     'isExtensionContextInvalidated', 'recoverFromInvalidatedExtensionContext',
-    `${extractFn(runtimeJs, 'activateSearchSuggestion')}\nreturn activateSearchSuggestion;`
+    `${extractFn(runtimeJs, 'focusSearchSuggestionTab')}\n${extractFn(runtimeJs, 'activateSearchSuggestion')}\nreturn activateSearchSuggestion;`
   )(sandbox.document, sandbox.chrome, sandbox.getTabIdValue, sandbox.closeSearchSuggestions,
     sandbox.syncChromeTabGroupExpansionForTab, sandbox.openOrFocusUrl,
     sandbox.isExtensionContextInvalidated, sandbox.recoverFromInvalidatedExtensionContext);
@@ -143,7 +143,7 @@ test('activateSearchSuggestion: stale tab falls through to URL open', async () =
     'document', 'chrome', 'getTabIdValue', 'closeSearchSuggestions',
     'syncChromeTabGroupExpansionForTab', 'openOrFocusUrl',
     'isExtensionContextInvalidated', 'recoverFromInvalidatedExtensionContext',
-    `${extractFn(runtimeJs, 'activateSearchSuggestion')}\nreturn activateSearchSuggestion;`
+    `${extractFn(runtimeJs, 'focusSearchSuggestionTab')}\n${extractFn(runtimeJs, 'activateSearchSuggestion')}\nreturn activateSearchSuggestion;`
   )(sandbox.document, sandbox.chrome, sandbox.getTabIdValue, sandbox.closeSearchSuggestions,
     sandbox.syncChromeTabGroupExpansionForTab, sandbox.openOrFocusUrl,
     sandbox.isExtensionContextInvalidated, sandbox.recoverFromInvalidatedExtensionContext);

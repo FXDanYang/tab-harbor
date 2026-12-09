@@ -245,6 +245,11 @@ let searchSuggestionsSelectedIndex = -1;
 let searchSuggestionsRows = [];
 let searchSuggestionsHistoryCache = null;
 let searchSuggestionsHistoryCacheTime = 0;
+// Cross-window radar: a short-lived snapshot of every window's tabs, used to
+// flag suggestions that are already open somewhere else.
+let searchElsewhereTabsCache = null;
+let searchElsewhereTabsCacheTime = 0;
+const SEARCH_ELSEWHERE_CACHE_TTL_MS = 4000;
 let searchSuggestionsDebounceTimer = null;
 let searchSuggestionsFocusGuardUntil = 0;
 // True while the input method editor is composing a candidate in the search
@@ -1915,7 +1920,7 @@ async function refreshTabSessionModel() {
   return realTabs;
 }
 
-async function saveTabsAsSession(tabs, selectedTabIds, source = 'manual', name = '') {
+async function saveTabsAsSession(tabs, selectedTabIds, source = 'manual', name = '', { closeSources = true } = {}) {
   if (!runtimeBuildSessionSnapshot || !runtimeAddSavedTabSession) {
     throw new Error('Session storage is unavailable');
   }
@@ -1936,7 +1941,9 @@ async function saveTabsAsSession(tabs, selectedTabIds, source = 'manual', name =
     .map(tab => getTabIdValue(tab?.id))
     .filter(Number.isFinite);
 
-  const closeResult = await closeSavedSessionSourceTabs(tabIdsToClose);
+  const closeResult = closeSources
+    ? await closeSavedSessionSourceTabs(tabIdsToClose)
+    : { closedCount: 0, closedTabIds: [], closeError: null };
 
   await renderDashboard();
 
@@ -1947,6 +1954,41 @@ async function saveTabsAsSession(tabs, selectedTabIds, source = 'manual', name =
     closedTabIds: [...closeResult.closedTabIds],
     closeError: closeResult.closeError,
   };
+}
+
+function getWorkspaceDefaultName() {
+  const stamp = new Date().toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const base = runtimeT ? runtimeT('workspaceDefaultName') : 'Workspace';
+  return `${base} · ${stamp}`;
+}
+
+async function saveCurrentWindowAsWorkspace() {
+  const realTabs = await refreshTabSessionModel();
+  const currentWindowId = (await getDashboardWindowIdForOpenTabs()) ?? (await getCurrentWindowId());
+  const windowTabs = currentWindowId != null
+    ? realTabs.filter(tab => tab.windowId === currentWindowId)
+    : realTabs;
+  if (!windowTabs.length) {
+    showToast(runtimeT ? runtimeT('workspaceEmpty') : 'No tabs to save');
+    return null;
+  }
+  const result = await saveTabsAsSession(
+    windowTabs,
+    windowTabs.map(tab => String(tab.id)),
+    'workspace',
+    getWorkspaceDefaultName(),
+    { closeSources: false }
+  );
+  if (typeof renderReadingListPanel === 'function') await renderReadingListPanel();
+  showToast(runtimeT
+    ? runtimeT('toastWorkspaceSaved', { count: windowTabs.length })
+    : `Saved workspace (${windowTabs.length} tabs)`);
+  return result;
 }
 
 async function saveCurrentWindowTabSession() {
@@ -4119,8 +4161,29 @@ async function loadSearchSuggestionSources() {
   return { tabs, shortcuts, bookmarks, sessions, closed };
 }
 
-async function loadSearchHistoryCache() {
-  if (!searchSuggestionsAvailable()) {
+async function loadSearchElsewhereTabs() {
+  // Only the "current window" scope needs the radar — the all-windows scope
+  // already lists those tabs as first-class suggestions.
+  if (openTabsScope !== 'window') return [];
+  const now = Date.now();
+  if (searchElsewhereTabsCache && now - searchElsewhereTabsCacheTime < SEARCH_ELSEWHERE_CACHE_TTL_MS) {
+    return searchElsewhereTabsCache;
+  }
+  try {
+    const tabs = await chrome.tabs.query({});
+    searchElsewhereTabsCache = (tabs || [])
+      .filter(tab => tab?.url && /^(https?|file):/i.test(tab.url))
+      .map(tab => ({ id: tab.id, url: tab.url, windowId: tab.windowId }));
+    searchElsewhereTabsCacheTime = now;
+    return searchElsewhereTabsCache;
+  } catch {
+    searchElsewhereTabsCache = null;
+    searchElsewhereTabsCacheTime = 0;
+    return [];
+  }
+}
+
+async function loadSearchHistoryCache() {  if (!searchSuggestionsAvailable()) {
     searchSuggestionsHistoryCache = null;
     return [];
   }
@@ -4205,6 +4268,16 @@ async function refreshSearchSuggestions(force = false) {
   } else {
     rows = allRows.slice(0, SEARCH_SUGGESTIONS_MAX);
   }
+
+  // Flag suggestions already open in another window so the panel can say so
+  // and activation can jump there instead of opening a duplicate.
+  if (openTabsScope === 'window' && typeof globalThis.TabHarborSearchSuggestions?.annotateOpenElsewhere === 'function') {
+    const radarTabs = await loadSearchElsewhereTabs();
+    if (gen !== searchSuggestionsGeneration) return;
+    const currentWindowIdForRadar = currentDashboardWindowId ?? openTabs[0]?.windowId ?? null;
+    rows = globalThis.TabHarborSearchSuggestions.annotateOpenElsewhere(rows, radarTabs, currentWindowIdForRadar);
+  }
+
   searchSuggestionsRows = rows;
 
   if (!rows.length) {
@@ -4250,10 +4323,19 @@ function renderSearchSuggestions(rows = [], query = '') {
       const fallbackLabel = runtimeGetFallbackLabel ? runtimeGetFallbackLabel(row.title || row.url, iconData.hostname) : '';
       const safeFaviconUrl = runtimeEscapeHtmlAttribute ? runtimeEscapeHtmlAttribute(faviconUrl) : String(faviconUrl).replace(/"/g, '&quot;');
       const safeFallbackUrl = runtimeEscapeHtmlAttribute ? runtimeEscapeHtmlAttribute(fallbackUrl) : String(fallbackUrl).replace(/"/g, '&quot;');
-      html += `<div class="header-search-suggestion-row" role="option" data-suggestion-type="${row.type}" data-suggestion-url="${safeUrl}" data-suggestion-tab-id="${row.tabId != null ? row.tabId : ''}" aria-selected="false" tabindex="-1">
+      const elsewhere = row.openElsewhere || null;
+      const elsewhereAttrs = elsewhere
+        ? ` data-elsewhere-tab-id="${elsewhere.tabId != null ? elsewhere.tabId : ''}" data-elsewhere-window-id="${elsewhere.windowId != null ? elsewhere.windowId : ''}"`
+        : '';
+      const elsewhereLabel = runtimeT ? runtimeT('suggestionOpenElsewhere') : 'Other window';
+      const elsewhereBadge = elsewhere
+        ? `<span class="header-search-suggestion-badge">${runtimeEscapeHtml ? runtimeEscapeHtml(elsewhereLabel) : elsewhereLabel}</span>`
+        : '';
+      html += `<div class="header-search-suggestion-row" role="option" data-suggestion-type="${row.type}" data-suggestion-url="${safeUrl}" data-suggestion-tab-id="${row.tabId != null ? row.tabId : ''}"${elsewhereAttrs} aria-selected="false" tabindex="-1">
         <span class="header-search-suggestion-icon">${faviconUrl ? `<img src="${safeFaviconUrl}" alt="" data-fallback-src="${safeFallbackUrl}">` : ''}</span>
         <span class="header-search-suggestion-title">${runtimeEscapeHtml ? runtimeEscapeHtml(row.title || row.url) : String(row.title || row.url)}</span>
         <span class="header-search-suggestion-url">${runtimeEscapeHtml ? runtimeEscapeHtml(row.url || '') : String(row.url || '')}</span>
+        ${elsewhereBadge}
       </div>`;
     });
     html += '</div>';
@@ -4331,27 +4413,42 @@ function selectSearchSuggestionIndex(nextIndex) {
   });
 }
 
+async function focusSearchSuggestionTab(numericTabId) {
+  try {
+    const targetTab = await chrome.tabs.get(numericTabId);
+    if (targetTab?.id == null) return false;
+    await chrome.tabs.update(targetTab.id, { active: true });
+    await chrome.windows.update(targetTab.windowId, { focused: true });
+    if (typeof syncChromeTabGroupExpansionForTab === 'function') {
+      await syncChromeTabGroupExpansionForTab(targetTab);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function activateSearchSuggestion(row, { openInNewTab = false } = {}) {
   if (!row) return;
   const type = row.dataset.suggestionType || '';
   const url = row.dataset.suggestionUrl || '';
   const tabId = row.dataset.suggestionTabId || '';
+  const elsewhereTabId = row.dataset.elsewhereTabId || '';
+
+  // Already open in another window: jump there instead of opening a duplicate.
+  if (elsewhereTabId && !openInNewTab) {
+    const numericElsewhereTabId = getTabIdValue(elsewhereTabId);
+    if (numericElsewhereTabId != null) {
+      closeSearchSuggestions();
+      if (await focusSearchSuggestionTab(numericElsewhereTabId)) return;
+    }
+  }
 
   if (type === 'tab' && tabId && !openInNewTab) {
     const numericTabId = getTabIdValue(tabId);
     if (numericTabId != null) {
       closeSearchSuggestions();
-      try {
-        const targetTab = await chrome.tabs.get(numericTabId);
-        if (targetTab?.id != null) {
-          await chrome.tabs.update(targetTab.id, { active: true });
-          await chrome.windows.update(targetTab.windowId, { focused: true });
-          if (typeof syncChromeTabGroupExpansionForTab === 'function') {
-            await syncChromeTabGroupExpansionForTab(targetTab);
-          }
-          return;
-        }
-      } catch { /* fall through to URL open */ }
+      if (await focusSearchSuggestionTab(numericTabId)) return;
     }
   }
 
@@ -4942,6 +5039,32 @@ function updateOpenTabsStat(realTabs = getRealTabs()) {
 }
 
 
+async function appendTabsToScratchpad(tabs = []) {
+  const text = buildGroupLinksText(tabs, { markdown: true });
+  if (!text) {
+    showToast(runtimeT ? runtimeT('copyGroupLinksEmpty') : 'No links to copy');
+    return;
+  }
+  try {
+    const stored = await chrome.storage.local.get('deskScratchpad');
+    const base = String(stored?.deskScratchpad || '').replace(/\s+$/, '');
+    const next = base ? `${base}\n\n${text}` : text;
+    await chrome.storage.local.set({ deskScratchpad: next });
+    const input = document.getElementById('deskScratchpadInput');
+    if (input) {
+      input.value = next;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    if (typeof switchDeskDrawerView === 'function') await switchDeskDrawerView('todos');
+    if (typeof setDeferredPanelOpen === 'function') setDeferredPanelOpen(true);
+    showToast(runtimeT
+      ? runtimeT('toastLinksAddedToNotes', { count: text.split('\n').length })
+      : 'Added to notes');
+  } catch {
+    showToast(runtimeT ? runtimeT('toastNoteSaveFailed') : 'Could not update notes');
+  }
+}
+
 function buildGroupLinksText(tabs = [], { markdown = true } = {}) {
   const lines = [];
   const seen = new Set();
@@ -4955,6 +5078,31 @@ function buildGroupLinksText(tabs = [], { markdown = true } = {}) {
       : url);
   }
   return lines.join('\n');
+}
+
+async function pinBookmarkAsQuickShortcut(url, label = '') {
+  const controls = globalThis.TabOutThemeControls;
+  const cleanUrl = String(url || '').trim();
+  if (!cleanUrl) return;
+  if (!controls?.getQuickShortcuts || !controls?.saveQuickShortcuts) {
+    showToast(runtimeT ? runtimeT('toastBookmarkPinFailed') : 'Could not add quick link');
+    return;
+  }
+  try {
+    const shortcuts = await controls.getQuickShortcuts();
+    if (shortcuts.some(item => item.url === cleanUrl)) {
+      showToast(runtimeT ? runtimeT('toastBookmarkAlreadyPinned') : 'Already a quick link');
+      return;
+    }
+    await controls.saveQuickShortcuts([
+      ...shortcuts,
+      { url: cleanUrl, label: String(label || '').trim(), icon: '', iconKind: 'site' },
+    ]);
+    if (typeof renderQuickShortcuts === 'function') await renderQuickShortcuts();
+    showToast(runtimeT ? runtimeT('toastBookmarkPinned') : 'Pinned as quick link');
+  } catch {
+    showToast(runtimeT ? runtimeT('toastBookmarkPinFailed') : 'Could not add quick link');
+  }
 }
 
 async function copyGroupLinks(tabs = [], { markdown = true } = {}) {
@@ -4982,6 +5130,15 @@ function applyZenModeState() {
   if (!trigger) return;
   trigger.setAttribute('aria-pressed', zenModeEnabled ? 'true' : 'false');
   trigger.classList.toggle('is-active', zenModeEnabled);
+}
+
+function setThemeAdvancedOpen(open) {
+  themeAdvancedOpen = Boolean(open);
+  const panel = document.getElementById('themeMenuAppearancePanel');
+  if (panel) panel.dataset.advancedOpen = themeAdvancedOpen ? 'true' : 'false';
+  document.querySelectorAll('[data-action="toggle-theme-advanced"]').forEach(button => {
+    button.setAttribute('aria-expanded', String(themeAdvancedOpen));
+  });
 }
 
 function setZenMode(enabled) {
@@ -5255,6 +5412,7 @@ function renderGroupNav(group) {
 function renderWorkspaceThemeTools() {
   const languagePreference = runtimeGetLanguagePreference ? runtimeGetLanguagePreference() : 'auto';
   const zenEnabled = typeof zenModeEnabled !== 'undefined' && Boolean(zenModeEnabled);
+  const advancedOpen = typeof themeAdvancedOpen !== 'undefined' && Boolean(themeAdvancedOpen);
   const wallpaperPrefs = typeof normalizeThemePreferences === 'function'
     ? normalizeThemePreferences(typeof themePreferences !== 'undefined' ? themePreferences : {})
     : {};
@@ -5300,7 +5458,7 @@ function renderWorkspaceThemeTools() {
           <button class="theme-menu-tab" id="themeMenuAppearanceTab" type="button" role="tab" data-action="select-theme-menu-tab" data-theme-menu-tab="appearance" aria-controls="themeMenuAppearancePanel" aria-selected="true">${runtimeT ? runtimeT('settingsTabAppearance') : 'Appearance'}</button>
           <button class="theme-menu-tab" id="themeMenuFeaturesTab" type="button" role="tab" data-action="select-theme-menu-tab" data-theme-menu-tab="features" aria-controls="themeMenuFeaturesPanel" aria-selected="false">${runtimeT ? runtimeT('settingsTabFeatures') : 'Features'}</button>
         </div>
-        <div class="theme-menu-panel" id="themeMenuAppearancePanel" role="tabpanel" aria-labelledby="themeMenuAppearanceTab" data-theme-menu-panel="appearance">
+        <div class="theme-menu-panel" id="themeMenuAppearancePanel" role="tabpanel" aria-labelledby="themeMenuAppearanceTab" data-theme-menu-panel="appearance" data-advanced-open="${advancedOpen ? 'true' : 'false'}">
           <div class="theme-menu-section">
             <div class="theme-menu-row theme-menu-row-inline-choices">
               <div class="theme-menu-label">${runtimeT ? runtimeT('appearanceMode') : 'Appearance mode'}</div>
@@ -5373,7 +5531,15 @@ function renderWorkspaceThemeTools() {
               </div>
             </div>
           </div>
-          <div class="theme-menu-section">
+          <div class="theme-menu-section theme-menu-advanced-toggle-row">
+            <button class="theme-menu-advanced-toggle" type="button" data-action="toggle-theme-advanced" aria-expanded="${advancedOpen ? 'true' : 'false'}" aria-controls="themeMenuAppearancePanel">
+              <span>${runtimeT ? runtimeT('advancedSettings') : 'Fine-tuning'}</span>
+              <svg class="theme-menu-advanced-chevron" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="m8.25 4.5 7.5 7.5-7.5 7.5" />
+              </svg>
+            </button>
+          </div>
+          <div class="theme-menu-section" data-advanced-section>
             <div class="theme-menu-row theme-menu-row-inline-range">
               <label class="theme-menu-label" for="themeWallpaperOverlayRange">${runtimeT ? runtimeT('wallpaperOverlayLabel') : 'Wallpaper overlay'}</label>
               <input class="theme-range" id="themeWallpaperOverlayRange" type="range" min="0" max="100" step="1" value="${wallpaperPrefs.wallpaperOverlay}">
@@ -5408,7 +5574,7 @@ function renderWorkspaceThemeTools() {
               </div>
             </div>
           </div>
-          <div class="theme-menu-section">
+          <div class="theme-menu-section" data-advanced-section>
             <div class="theme-menu-row theme-menu-row-inline-range">
               <div class="theme-menu-label">${runtimeT ? runtimeT('surfaceDepth') : 'Surface depth'}</div>
               <input
@@ -5424,7 +5590,7 @@ function renderWorkspaceThemeTools() {
               <div class="theme-range-value" id="themeTransparencyValue">14%</div>
             </div>
           </div>
-          <div class="theme-menu-section">
+          <div class="theme-menu-section" data-advanced-section>
             <div class="theme-menu-row theme-menu-row-inline-range">
               <div class="theme-menu-label">${runtimeT ? runtimeT('uiScaleLabel') : 'Text size'}</div>
               <input
@@ -5440,7 +5606,7 @@ function renderWorkspaceThemeTools() {
               <div class="theme-range-value" id="themeUiScaleValue">100%</div>
             </div>
           </div>
-          <div class="theme-menu-section">
+          <div class="theme-menu-section" data-advanced-section>
             <div class="theme-menu-row theme-menu-row-inline-range">
               <div class="theme-menu-label">${runtimeT ? runtimeT('shortcutScaleLabel') : 'Shortcut size'}</div>
               <input
@@ -5456,7 +5622,7 @@ function renderWorkspaceThemeTools() {
               <div class="theme-range-value" id="themeShortcutScaleValue">100%</div>
             </div>
           </div>
-          <div class="theme-menu-section">
+          <div class="theme-menu-section" data-advanced-section>
             <div class="theme-menu-row theme-menu-row-inline-choices">
               <div class="theme-menu-label">${runtimeT ? runtimeT('quickShortcutColsLabel') : 'Quick links per row'}</div>
               <div class="theme-mode-options" role="group" aria-label="${runtimeT ? runtimeT('quickShortcutColsLabel') : 'Quick links per row'}">
@@ -7238,7 +7404,10 @@ function renderBookmarkLinkRow(node, { depth = 0 } = {}) {
     : (title || '?').slice(0, 1).toUpperCase();
   const safeUrl = runtimeEscapeHtmlAttribute ? runtimeEscapeHtmlAttribute(node.url || '') : bookmarksEscape(node.url);
   const safeFallback = runtimeEscapeHtmlAttribute ? runtimeEscapeHtmlAttribute(fallbackSrc) : bookmarksEscape(fallbackSrc);
-  return `<button class="bookmark-row" type="button" role="listitem"
+  const safeTitleForAttr = runtimeEscapeHtmlAttribute ? runtimeEscapeHtmlAttribute(title) : bookmarksEscape(title);
+  const pinLabel = bookmarksT('pinBookmark', 'Pin as quick link');
+  const safePinLabel = runtimeEscapeHtmlAttribute ? runtimeEscapeHtmlAttribute(pinLabel) : bookmarksEscape(pinLabel);
+  return `<div class="bookmark-row" role="button" tabindex="0"
       data-action="open-bookmark" data-bookmark-url="${safeUrl}"
       title="${safeUrl}" style="padding-left:${8 + depth * 14}px">
       ${bookmarkDepthGuides(depth)}
@@ -7247,7 +7416,14 @@ function renderBookmarkLinkRow(node, { depth = 0 } = {}) {
       <span class="bookmark-row-text">
         <span class="bookmark-row-title">${bookmarksEscape(title)}</span>
       </span>
-    </button>`;
+      <button class="bookmark-pin" type="button" data-action="pin-bookmark"
+        data-bookmark-url="${safeUrl}" data-bookmark-title="${safeTitleForAttr}"
+        aria-label="${safePinLabel}" data-tooltip="${safePinLabel}">
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 5.25v13.5M5.25 12h13.5" />
+        </svg>
+      </button>
+    </div>`;
 }
 
 function renderBookmarkChildren(node, depth) {
@@ -7630,6 +7806,16 @@ document.addEventListener('input', (event) => {
   bookmarksSearchTimer = setTimeout(() => { void renderBookmarksPanel(); }, 120);
 });
 
+// Bookmark rows are divs (role="button") so they can host the inline pin
+// control; keep Enter/Space activation working like the old native button.
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' && event.key !== ' ') return;
+  const row = event.target?.closest?.('.bookmark-row[data-action="open-bookmark"]');
+  if (!row || event.target !== row) return;
+  event.preventDefault();
+  row.click();
+});
+
 
 /* ----------------------------------------------------------------
    EVENT HANDLERS — using event delegation
@@ -7676,6 +7862,12 @@ document.addEventListener('click', async (e) => {
   if (action === 'toggle-zen-mode') {
     e.preventDefault();
     setZenMode(!zenModeEnabled);
+    return;
+  }
+
+  if (action === 'toggle-theme-advanced') {
+    e.preventDefault();
+    setThemeAdvancedOpen(!themeAdvancedOpen);
     return;
   }
 
@@ -8028,6 +8220,16 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
+  if (action === 'pin-bookmark') {
+    e.preventDefault();
+    e.stopPropagation();
+    await pinBookmarkAsQuickShortcut(
+      actionEl.dataset.bookmarkUrl || '',
+      actionEl.dataset.bookmarkTitle || ''
+    );
+    return;
+  }
+
   if (action === 'toggle-bookmark-folder') {
     e.preventDefault();
     const node = bookmarksNodeMap.get(String(actionEl.dataset.bookmarkFolderId || ''));
@@ -8093,6 +8295,12 @@ document.addEventListener('click', async (e) => {
       await removeReadingListEntryByUrl(url);
       showToast(runtimeT ? runtimeT('toastReadingListRemoved') : 'Removed from reading list');
     }
+    return;
+  }
+
+  if (action === 'save-window-workspace') {
+    e.preventDefault();
+    await saveCurrentWindowAsWorkspace();
     return;
   }
 
@@ -8639,6 +8847,15 @@ document.addEventListener('click', async (e) => {
       .map(id => (openTabs || []).find(tab => Number(tab.id) === Number(id)))
       .filter(Boolean);
     await copyGroupLinks(selectedTabs, { markdown: !e.shiftKey });
+    return;
+  }
+
+  if (action === 'batch-append-notes') {
+    e.stopPropagation();
+    const selectedTabs = getSelectedBatchTabIds()
+      .map(id => (openTabs || []).find(tab => Number(tab.id) === Number(id)))
+      .filter(Boolean);
+    await appendTabsToScratchpad(selectedTabs);
     return;
   }
 
@@ -9639,6 +9856,7 @@ function syncPageChipBatchBar() {
       <button type="button" class="page-chip-batch-action" data-action="batch-merge-chrome-group" aria-label="${runtimeT ? runtimeT('batchMergeChromeGroup') : 'Merge into Chrome group'}" data-tooltip="${runtimeT ? runtimeT('batchMergeChromeGroup') : 'Merge into Chrome group'}">${ICONS.mergeGroup}</button>
       ${sleepControlEnabled ? `<button type="button" class="page-chip-batch-action" data-action="batch-discard-tabs" aria-label="${runtimeT ? runtimeT('batchSleepTabs') : 'Sleep selected'}" data-tooltip="${runtimeT ? runtimeT('batchSleepTabs') : 'Sleep selected'}">${ICONS.moon}</button>` : ''}
       <button type="button" class="page-chip-batch-action" data-action="batch-copy-links" aria-label="${runtimeT ? runtimeT('copyGroupLinks') : 'Copy group links'}" data-tooltip="${runtimeT ? runtimeT('copyGroupLinksHint') : 'Click for Markdown · Shift-click for plain URLs'}">${ICONS.copyLink}</button>
+      <button type="button" class="page-chip-batch-action" data-action="batch-append-notes" aria-label="${runtimeT ? runtimeT('batchAppendNotes') : 'Add to notes'}" data-tooltip="${runtimeT ? runtimeT('batchAppendNotes') : 'Add to notes'}">${ICONS.note}</button>
       <button type="button" class="page-chip-batch-action" data-action="batch-save-session" aria-label="${runtimeT ? runtimeT('batchSaveSession') : 'Save session'}" data-tooltip="${runtimeT ? runtimeT('batchSaveSession') : 'Save session'}">${ICONS.archive}</button>
       <button type="button" class="page-chip-batch-action" data-action="batch-close-tabs" aria-label="${runtimeT ? runtimeT('batchCloseTabs') : 'Close selected'}" data-tooltip="${runtimeT ? runtimeT('batchCloseTabs') : 'Close selected'}">${ICONS.close}</button>
     `;
@@ -10355,17 +10573,6 @@ function injectDynamicAnimationStyles() {
   }
   rules.push(
     `body.${ENTRY_ANIMATIONS_CLASS} .active-section .missions .mission-card:nth-child(n + ${MAX_STAGGER_COUNT + 1}) { animation: fadeUp 0.4s ease ${(0.25 + (MAX_STAGGER_COUNT - 1) * STAGGER_INCREMENT).toFixed(2)}s both; }`
-  );
-
-  // Abandoned section mission cards - start at 0.5s, stagger first 10, then cap
-  for (let i = 1; i <= MAX_STAGGER_COUNT; i++) {
-    const delay = 0.5 + (i - 1) * STAGGER_INCREMENT;
-    rules.push(
-      `body.${ENTRY_ANIMATIONS_CLASS} .abandoned-section .missions .mission-card:nth-child(${i}) { animation: fadeUp 0.4s ease ${delay.toFixed(2)}s both; }`
-    );
-  }
-  rules.push(
-    `body.${ENTRY_ANIMATIONS_CLASS} .abandoned-section .missions .mission-card:nth-child(n + ${MAX_STAGGER_COUNT + 1}) { animation: fadeUp 0.4s ease ${(0.5 + (MAX_STAGGER_COUNT - 1) * STAGGER_INCREMENT).toFixed(2)}s both; }`
   );
 
   // Deferred list items - stagger first 10, then cap at 0.5s

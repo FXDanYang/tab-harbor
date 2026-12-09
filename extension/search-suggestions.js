@@ -167,6 +167,35 @@ function buildRecentlyClosedSuggestions(closedItems = []) {
 }
 
 /* ----------------------------------------------------------------
+   Cross-window radar
+   ---------------------------------------------------------------- */
+
+/**
+ * Mark suggestions whose URL is already open in another window. Rows for tabs
+ * in the current window are left alone — they are already "here".
+ */
+function annotateOpenElsewhere(rows = [], tabs = [], currentWindowId = null) {
+  if (!Array.isArray(rows) || !rows.length) return rows;
+  const byUrl = new Map();
+  for (const tab of tabs || []) {
+    if (!tab || !tab.url) continue;
+    if (currentWindowId != null && Number(tab.windowId) === Number(currentWindowId)) continue;
+    if (!byUrl.has(tab.url)) {
+      byUrl.set(tab.url, {
+        tabId: tab.id != null ? tab.id : null,
+        windowId: tab.windowId != null ? tab.windowId : null,
+      });
+    }
+  }
+  if (!byUrl.size) return rows;
+  return rows.map(row => {
+    if (!row || row.type === 'tab' || !row.url) return row;
+    const match = byUrl.get(row.url);
+    return match ? { ...row, openElsewhere: match } : row;
+  });
+}
+
+/* ----------------------------------------------------------------
    Query filtering
    ---------------------------------------------------------------- */
 
@@ -223,6 +252,7 @@ function assembleSuggestions({ tabs = [], shortcuts = [], bookmarks = [], sessio
    ---------------------------------------------------------------- */
 
 globalThis.TabHarborSearchSuggestions = {
+  annotateOpenElsewhere,
   assembleSuggestions,
   buildBookmarkSuggestions,
   buildHistorySuggestions,
@@ -236,6 +266,7 @@ globalThis.TabHarborSearchSuggestions = {
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
+    annotateOpenElsewhere,
     assembleSuggestions,
     buildBookmarkSuggestions,
     buildHistorySuggestions,

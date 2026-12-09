@@ -21,6 +21,9 @@ const {
 
 let themeMenuOpen = false;
 let themeMenuActiveTab = 'appearance';
+// Fine-tuning disclosure inside the appearance tab. Per page load: reopening
+// the desk settings should start calm, not mid-tune.
+let themeAdvancedOpen = false;
 let shortcutEditorState = {
   open: false,
   mode: 'create',
