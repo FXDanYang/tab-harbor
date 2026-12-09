@@ -12,6 +12,7 @@ const bookmarksJs = fs.readFileSync(path.join(__dirname, 'bookmarks.js'), 'utf8'
 const tabPreviewJs = fs.readFileSync(path.join(__dirname, 'tab-preview.js'), 'utf8');
 const recentVisitsJs = fs.readFileSync(path.join(__dirname, 'recent-visits.js'), 'utf8');
 const searchUiJs = fs.readFileSync(path.join(__dirname, 'search-suggestions-ui.js'), 'utf8');
+const tabCardsJs = fs.readFileSync(path.join(__dirname, 'tab-cards.js'), 'utf8');
 // Bookmarks, the tab preview and recent visits live in their own classic
 // scripts now; source-level assertions run over all runtime files so the
 // split does not duplicate every expectation.
@@ -21,6 +22,7 @@ const runtimeJs = [
   tabPreviewJs,
   recentVisitsJs,
   searchUiJs,
+  tabCardsJs,
 ].join('\n');
 const themeJs = ['theme-math.js', 'theme-palettes.js', 'theme-controls.js']
   .map(file => fs.readFileSync(path.join(__dirname, file), 'utf8')).join('\n');
@@ -2014,7 +2016,7 @@ test('discard tab supports per-chip, group-level, and global sleep-all with gate
 test('theme menu keeps chrome tab groups above hitokoto and uses left-aligned toggles', () => {
   assert.match(
     runtimeJs,
-    /<label class="theme-menu-toggle-label theme-menu-toggle-button-row">[\s\S]*data-action="toggle-chrome-tab-groups"[\s\S]*theme-menu-label theme-menu-toggle-text[\s\S]*Chrome tab groups[\s\S]*<\/label>[\s\S]*<label class="theme-menu-toggle-label theme-menu-toggle-button-row">[\s\S]*data-action="toggle-hitokoto"[\s\S]*theme-menu-label theme-menu-toggle-text[\s\S]*一言/
+    /<label class="theme-menu-toggle-label theme-menu-toggle-button-row">[\s\S]*data-action="toggle-chrome-tab-groups"[\s\S]*theme-menu-label theme-menu-toggle-text[\s\S]*Chrome tab groups[\s\S]*<\/label>[\s\S]*<label class="theme-menu-toggle-label theme-menu-toggle-button-row">[\s\S]*data-action="toggle-hitokoto"[\s\S]*theme-menu-label theme-menu-toggle-text[\s\S]*hitokotoLabel/
   );
 
   const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');

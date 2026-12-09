@@ -13,7 +13,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { normalizeSessionGroups, pruneSessionGroups } = require('./session-groups.js');
 
-const runtimeJs = fs.readFileSync(path.join(__dirname, 'dashboard-runtime.js'), 'utf8');
+const runtimeJs = [
+  fs.readFileSync(path.join(__dirname, 'dashboard-runtime.js'), 'utf8'),
+  fs.readFileSync(path.join(__dirname, 'tab-cards.js'), 'utf8'),
+].join('\n');
 const uiHelpersJs = fs.readFileSync(path.join(__dirname, 'ui-helpers.js'), 'utf8');
 
 // ---------------------------------------------------------------------------

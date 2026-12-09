@@ -42,7 +42,10 @@ for (const [language, labels] of [
 ]) {
   test(`material labels follow initial render and saved switches (${language || 'fallback'})`, async () => {
     const env = controls(language);
-    const source = require('node:fs').readFileSync(path.join(root, 'dashboard-runtime.js'), 'utf8');
+    const source = [
+      require('node:fs').readFileSync(path.join(root, 'tab-cards.js'), 'utf8'),
+      require('node:fs').readFileSync(path.join(root, 'dashboard-runtime.js'), 'utf8'),
+    ].join('\n');
     const start = source.indexOf('function renderWorkspaceThemeTools()');
     const end = source.indexOf('\nasync function handleExportConfig', start);
     Object.assign(env.scope, {
