@@ -38,6 +38,7 @@ This file captures project-level design and implementation constraints for agent
    - `drawer-manager.js`
    - `bookmarks.js` (bookmark tree, search and panel; loads before the runtime)
    - `tab-preview.js` (hover preview card and its listeners; loads before the runtime)
+   - `recent-visits.js` (right-rail recent pages; loads before the runtime)
    - `dashboard-runtime.js`
 
 ## Refactor Safety
