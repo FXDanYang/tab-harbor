@@ -449,6 +449,36 @@ test('2.0.0 polish: local fonts, instant scope flip, animated nav icons', () => 
   assert.match(runtimeJs, /const TAB_PREVIEW_INFO_TTL_MS = 15000;/);
 });
 
+test('3.0.0: group link copy, focus mode and quiet stale-tab cues', () => {
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+
+  // Copying a group as Markdown (Shift: plain URLs) from the card and batch bar.
+  assert.match(runtimeJs, /function buildGroupLinksText\(tabs = \[\], \{ markdown = true \} = \{\}\)/);
+  assert.match(runtimeJs, /function copyGroupLinks\(tabs = \[\], \{ markdown = true \} = \{\}\)/);
+  assert.match(runtimeJs, /data-action="copy-domain-links"/);
+  assert.match(runtimeJs, /data-action="batch-copy-links"/);
+  assert.match(runtimeJs, /if \(action === 'copy-domain-links'\)/);
+  assert.match(runtimeJs, /if \(action === 'batch-copy-links'\)/);
+  assert.match(i18nJs, /copyGroupLinks: 'Copy group links'/);
+  assert.match(i18nJs, /copyGroupLinks: '复制整组链接'/);
+  assert.match(i18nJs, /toastGroupLinksCopiedMarkdown: 'Copied \{count\} links as Markdown'/);
+  assert.match(i18nJs, /toastGroupLinksCopiedUrls: '已复制 \{count\} 个链接地址'/);
+
+  // Focus mode: quiet toggle beside desk settings, F shortcut, persisted class.
+  assert.match(runtimeJs, /data-action="toggle-zen-mode"/);
+  assert.match(runtimeJs, /body\.classList\.toggle\('zen-mode', zenModeEnabled\)/);
+  assert.match(runtimeJs, /if \(action === 'toggle-zen-mode'\)/);
+  assert.match(runtimeJs, /e\.key === 'f' \|\| e\.key === 'F'/);
+  assert.match(runtimeJs, /\['f', '', runtimeT \? runtimeT\('shortcutKeyFocusMode'\) : 'Focus mode'\]/);
+  assert.match(css, /body\.zen-mode \.active-section/);
+  assert.match(css, /body\.zen-mode \.dashboard-columns \{[\s\S]{0,80}max-width: 640px;/);
+
+  // Stale rows fade a touch instead of shouting.
+  assert.match(runtimeJs, /const isStale = !isPlaceholder/);
+  assert.match(runtimeJs, /isStale \? ' is-stale' : ''/);
+  assert.match(css, /\.page-chip\.is-stale:not\(\.page-chip--active\) \.chip-text \{/);
+});
+
 test('desk settings popover fades in and out like the other panels', () => {
   const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
 

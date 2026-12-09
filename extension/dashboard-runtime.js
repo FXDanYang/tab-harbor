@@ -132,6 +132,10 @@ let openTabs = [];
 // Persisted so the choice survives reloads and new tabs.
 const OPEN_TABS_SCOPE_KEY = 'openTabsScope';
 let openTabsScope = 'window';
+// Focus mode hides the workspace around the greeting, search and quick links.
+// It is intentionally per-page-load: opening a new tab should return to the
+// full desk unless the user asks again.
+let zenModeEnabled = false;
 let allOpenTabIds = [];
 // A failed Chrome query must never be interpreted as proof that every tab was
 // closed. Session-group pruning is destructive, so it requires this snapshot.
@@ -4938,6 +4942,64 @@ function updateOpenTabsStat(realTabs = getRealTabs()) {
 }
 
 
+function buildGroupLinksText(tabs = [], { markdown = true } = {}) {
+  const lines = [];
+  const seen = new Set();
+  for (const tab of tabs) {
+    const url = String(tab?.url || '').trim();
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    const title = String(tab?.title || '').trim() || url;
+    lines.push(markdown
+      ? `- [${title.replace(/([\[\]])/g, '\\$1')}](${url})`
+      : url);
+  }
+  return lines.join('\n');
+}
+
+async function copyGroupLinks(tabs = [], { markdown = true } = {}) {
+  const text = buildGroupLinksText(tabs, { markdown });
+  if (!text) {
+    showToast(runtimeT ? runtimeT('copyGroupLinksEmpty') : 'No links to copy');
+    return false;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    showToast(runtimeT ? runtimeT('toastCopyFailed') : 'Could not copy');
+    return false;
+  }
+  const count = text.split('\n').length;
+  showToast(runtimeT
+    ? runtimeT(markdown ? 'toastGroupLinksCopiedMarkdown' : 'toastGroupLinksCopiedUrls', { count })
+    : `Copied ${count} links`);
+  return true;
+}
+
+function applyZenModeState() {
+  document.body.classList.toggle('zen-mode', zenModeEnabled);
+  const trigger = document.getElementById('zenModeTrigger');
+  if (!trigger) return;
+  trigger.setAttribute('aria-pressed', zenModeEnabled ? 'true' : 'false');
+  trigger.classList.toggle('is-active', zenModeEnabled);
+}
+
+function setZenMode(enabled) {
+  const next = Boolean(enabled);
+  if (next === zenModeEnabled) return;
+  zenModeEnabled = next;
+  if (next) {
+    // Focus mode is a dead end if a floating panel stays open behind it.
+    if (typeof setThemeMenuOpen === 'function') setThemeMenuOpen(false);
+    if (typeof setDeferredPanelOpen === 'function') setDeferredPanelOpen(false);
+    if (typeof setLeftDrawerOpen === 'function') setLeftDrawerOpen(false);
+  }
+  applyZenModeState();
+  showToast(runtimeT
+    ? runtimeT(next ? 'zenModeOn' : 'zenModeOff')
+    : (next ? 'Focus mode · press F to exit' : 'Focus mode off'));
+}
+
 /* ----------------------------------------------------------------
    OVERFLOW CHIPS ("+N more" expand button in domain cards)
    ---------------------------------------------------------------- */
@@ -4972,7 +5034,14 @@ function buildPageChipHtml(tab, group, urlCounts = {}, collapsed = false) {
   const isActiveTab = Boolean(tab.active);
   const isAudible = Boolean(tab.audible);
   const isPinned = Boolean(tab.pinned);
-  const chipClass = `${count > 1 ? ' chip-has-dupes' : ''}${tab.discarded ? ' page-chip--discarded' : ''}${isActiveTab ? ' page-chip--active' : ''}${isSelected ? ' is-selected' : ''}${isPlaceholder ? ' page-chip--placeholder' : ''}${collapsed ? ' page-chip--collapsed' : ''}`;
+  // Tabs untouched for a day fade a touch so the desk quietly shows what has
+  // been left open; the row stays fully functional and readable.
+  const isStale = !isPlaceholder
+    && !isActiveTab
+    && !tab.discarded
+    && Number.isFinite(Number(tab.lastAccessed))
+    && Date.now() - Number(tab.lastAccessed) > 24 * 60 * 60 * 1000;
+  const chipClass = `${count > 1 ? ' chip-has-dupes' : ''}${tab.discarded ? ' page-chip--discarded' : ''}${isActiveTab ? ' page-chip--active' : ''}${isSelected ? ' is-selected' : ''}${isPlaceholder ? ' page-chip--placeholder' : ''}${isStale ? ' is-stale' : ''}${collapsed ? ' page-chip--collapsed' : ''}`;
   const statusIndicators = !isPlaceholder && (isActiveTab || isAudible || isPinned)
     ? `<span class="chip-status-dots">${isActiveTab ? `<span class="chip-status-dot is-active" title="${runtimeEscapeHtmlAttribute ? runtimeEscapeHtmlAttribute(runtimeT ? runtimeT('activeTabIndicatorLabel') : 'Current tab') : 'Current tab'}"></span>` : ''}${isAudible ? `<span class="chip-status-dot is-audible" title="${runtimeEscapeHtmlAttribute ? runtimeEscapeHtmlAttribute(runtimeT ? runtimeT('audibleIndicatorLabel') : 'Playing audio') : 'Playing audio'}"></span>` : ''}${isPinned ? `<span class="chip-status-dot is-pinned" title="${runtimeEscapeHtmlAttribute ? runtimeEscapeHtmlAttribute(runtimeT ? runtimeT('pinIndicatorLabel') : 'Pinned') : 'Pinned'}"></span>` : ''}</span>`
     : '';
@@ -5086,6 +5155,10 @@ function renderDomainCard(group) {
       <button class="group-action-icon" type="button" data-action="save-domain-session" data-domain-id="${stableId}" aria-label="${runtimeT ? runtimeT('saveGroupSession') : 'Save group session'}" data-tooltip="${runtimeT ? runtimeT('saveGroupSession') : 'Save group session'}">
         ${ICONS.archive}
       </button>`;
+  const copyGroupButton = `
+      <button class="group-action-icon" type="button" data-action="copy-domain-links" data-domain-id="${stableId}" aria-label="${runtimeT ? runtimeT('copyGroupLinks') : 'Copy group links'}" data-tooltip="${runtimeT ? runtimeT('copyGroupLinksHint') : 'Click for Markdown · Shift-click for plain URLs'}">
+        ${ICONS.copyLink}
+      </button>`;
   const closeAllButton = `
       <button class="group-action-icon group-action-close" type="button" data-action="close-domain-tabs" data-domain-id="${stableId}" aria-label="${runtimeT ? runtimeT('closeGroup') : 'Close group'}" data-tooltip="${runtimeT ? runtimeT('closeGroup') : 'Close group'}">
         ${ICONS.close}
@@ -5137,6 +5210,7 @@ function renderDomainCard(group) {
             <button class="group-action-icon" type="button" data-action="sleep-domain-tabs" data-domain-id="${stableId}" aria-label="${runtimeT ? runtimeT('sleepAllTabsButton') : 'Sleep all tabs in group'}" data-tooltip="${runtimeT ? runtimeT('sleepAllTabsButton') : 'Sleep all tabs in group'}">
               ${ICONS.moon}
             </button>` : ''}
+            ${copyGroupButton}
             ${saveGroupButton}
             ${closeAllButton}
           </div>
@@ -5180,6 +5254,7 @@ function renderGroupNav(group) {
 
 function renderWorkspaceThemeTools() {
   const languagePreference = runtimeGetLanguagePreference ? runtimeGetLanguagePreference() : 'auto';
+  const zenEnabled = typeof zenModeEnabled !== 'undefined' && Boolean(zenModeEnabled);
   const wallpaperPrefs = typeof normalizeThemePreferences === 'function'
     ? normalizeThemePreferences(typeof themePreferences !== 'undefined' ? themePreferences : {})
     : {};
@@ -5206,6 +5281,12 @@ function renderWorkspaceThemeTools() {
     : '';
   return `
     <div class="group-nav-tools">
+      <button class="header-theme-trigger header-zen-trigger${zenEnabled ? ' is-active' : ''}" id="zenModeTrigger" type="button" data-action="toggle-zen-mode" data-tooltip="${runtimeT ? runtimeT('zenMode') : 'Focus mode'}" aria-label="${runtimeT ? runtimeT('zenMode') : 'Focus mode'}" aria-pressed="${zenEnabled ? 'true' : 'false'}">
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor" aria-hidden="true">
+          <circle cx="12" cy="12" r="8.25" opacity="0.55" />
+          <circle cx="12" cy="12" r="3.5" />
+        </svg>
+      </button>
       <button class="header-theme-trigger" id="themeMenuTrigger" type="button" data-action="toggle-theme-menu" data-tooltip="${runtimeT ? runtimeT('deskSettings') : 'Desk settings'}" aria-label="${runtimeT ? runtimeT('deskSettings') : 'Desk settings'}" aria-expanded="false" aria-controls="themeMenuPanel">
         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor" aria-hidden="true">
           <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 7.5h15m-12 4.5h9m-6 4.5h3" />
@@ -7592,6 +7673,12 @@ document.addEventListener('click', async (e) => {
 
   const action = actionEl.dataset.action;
 
+  if (action === 'toggle-zen-mode') {
+    e.preventDefault();
+    setZenMode(!zenModeEnabled);
+    return;
+  }
+
   if (action === 'toggle-theme-menu') {
     setThemeMenuOpen(!themeMenuOpen);
     return;
@@ -8546,6 +8633,15 @@ document.addEventListener('click', async (e) => {
     }
   }
 
+  if (action === 'batch-copy-links') {
+    e.stopPropagation();
+    const selectedTabs = getSelectedBatchTabIds()
+      .map(id => (openTabs || []).find(tab => Number(tab.id) === Number(id)))
+      .filter(Boolean);
+    await copyGroupLinks(selectedTabs, { markdown: !e.shiftKey });
+    return;
+  }
+
   if (action === 'batch-save-session') {
     e.stopPropagation();
     const tabIds = getSelectedBatchTabIds().map(String);
@@ -8696,6 +8792,17 @@ document.addEventListener('click', async (e) => {
       window.__suppressAutoRefreshUntil = 0;
       cardActionInFlight = false;
     }
+  }
+
+  // ---- Copy a whole group as a Markdown list (Shift: plain URLs) ----
+  if (action === 'copy-domain-links') {
+    e.preventDefault();
+    e.stopPropagation();
+    const domainId = actionEl.dataset.domainId || '';
+    const group = domainGroups.find(g => getStableGroupId(g.domain) === domainId);
+    if (!group) return;
+    await copyGroupLinks(getOrderedUniqueTabsForGroup(group), { markdown: !e.shiftKey });
+    return;
   }
 
   // ---- Save a whole domain group as one session snapshot (then close it) ----
@@ -9027,6 +9134,7 @@ function renderShortcutsHelpGrid() {
     ['z', '', runtimeT ? runtimeT('shortcutKeySleepTab') : 'Sleep focused tab'],
     ['r', '', runtimeT ? runtimeT('shortcutKeyLeftDrawer') : 'Recently closed drawer'],
     ['d', '', runtimeT ? runtimeT('shortcutKeyRightDrawer') : 'Watchlist & notes drawer'],
+    ['f', '', runtimeT ? runtimeT('shortcutKeyFocusMode') : 'Focus mode'],
     ['Esc', '', runtimeT ? runtimeT('shortcutKeyDismiss') : 'Close panel or clear focus'],
     ['?', '', runtimeT ? runtimeT('shortcutKeyHelp') : 'Show this guide'],
   ];
@@ -9217,6 +9325,11 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (isEditable || themeMenuOpen || deferredPanelOpen || leftDrawerOpen || tabPickerOpen || shortcutEditorState?.open || shortcutsHelpOpen) {
+    return;
+  }
+  if ((e.key === 'f' || e.key === 'F') && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    e.preventDefault();
+    setZenMode(!zenModeEnabled);
     return;
   }
   if (document.body.classList.contains('showing-saved-tabs-page')) return;
@@ -9525,6 +9638,7 @@ function syncPageChipBatchBar() {
       <button type="button" class="page-chip-batch-action" data-action="batch-dedup-selection" aria-label="${runtimeT ? runtimeT('batchCloseDuplicates') : 'Close selected duplicates'}" data-tooltip="${runtimeT ? runtimeT('batchCloseDuplicates') : 'Close selected duplicates'}">${ICONS.closeDuplicates}</button>
       <button type="button" class="page-chip-batch-action" data-action="batch-merge-chrome-group" aria-label="${runtimeT ? runtimeT('batchMergeChromeGroup') : 'Merge into Chrome group'}" data-tooltip="${runtimeT ? runtimeT('batchMergeChromeGroup') : 'Merge into Chrome group'}">${ICONS.mergeGroup}</button>
       ${sleepControlEnabled ? `<button type="button" class="page-chip-batch-action" data-action="batch-discard-tabs" aria-label="${runtimeT ? runtimeT('batchSleepTabs') : 'Sleep selected'}" data-tooltip="${runtimeT ? runtimeT('batchSleepTabs') : 'Sleep selected'}">${ICONS.moon}</button>` : ''}
+      <button type="button" class="page-chip-batch-action" data-action="batch-copy-links" aria-label="${runtimeT ? runtimeT('copyGroupLinks') : 'Copy group links'}" data-tooltip="${runtimeT ? runtimeT('copyGroupLinksHint') : 'Click for Markdown · Shift-click for plain URLs'}">${ICONS.copyLink}</button>
       <button type="button" class="page-chip-batch-action" data-action="batch-save-session" aria-label="${runtimeT ? runtimeT('batchSaveSession') : 'Save session'}" data-tooltip="${runtimeT ? runtimeT('batchSaveSession') : 'Save session'}">${ICONS.archive}</button>
       <button type="button" class="page-chip-batch-action" data-action="batch-close-tabs" aria-label="${runtimeT ? runtimeT('batchCloseTabs') : 'Close selected'}" data-tooltip="${runtimeT ? runtimeT('batchCloseTabs') : 'Close selected'}">${ICONS.close}</button>
     `;

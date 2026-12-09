@@ -1004,6 +1004,11 @@ body.quick-shortcut-list-dragging .quick-shortcut-open {
     color: var(--theme-accent-strong);
 }
 
+.header-theme-trigger.is-active {
+    background: var(--theme-control-hover);
+    color: var(--theme-accent-strong);
+}
+
 .header-theme-trigger svg {
     width: 18px;
     height: 18px;
@@ -2688,6 +2693,16 @@ body.page-chip-list-dragging .page-chip.is-selected:not(.is-dragging) {
 
 .page-chip--discarded .chip-text {
     text-decoration: line-through;
+}
+
+/* Tabs untouched for a day read as slightly quieter — a hint, not a scold. */
+.page-chip.is-stale:not(.page-chip--active) .chip-text {
+    opacity: 0.72;
+}
+
+.page-chip.is-stale:not(.page-chip--active):hover .chip-text,
+.page-chip.is-stale:not(.page-chip--active):focus-visible .chip-text {
+    opacity: 1;
 }
 
 .group-action-icon {
@@ -7767,4 +7782,54 @@ body.theme-tone-dark .left-drawer-shell {
     font-size: var(--ui-font-12);
     color: color-mix(in srgb, var(--ink) 80%, var(--muted) 20%);
     text-align: right;
+}
+
+/* ================================================================
+   FOCUS MODE — keep the desk's quiet core: greeting, quote, search
+   and quick links. The rest of the workspace recedes.
+   ================================================================ */
+body.zen-mode .active-section,
+body.zen-mode .bookmarks-panel,
+body.zen-mode .recent-visits,
+body.zen-mode .drawer-trigger-stack,
+body.zen-mode .deferred-column,
+body.zen-mode .deferred-overlay,
+body.zen-mode .page-chip-batch-bar,
+body.zen-mode footer {
+    display: none !important;
+}
+
+body.zen-mode .dashboard-columns {
+    display: block;
+    max-width: 640px;
+    margin: 0 auto;
+}
+
+body.zen-mode .page-header {
+    justify-content: center;
+}
+
+body.zen-mode .header-left {
+    align-items: center;
+    animation: fadeUp 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+body.zen-mode .header-title-row {
+    justify-content: center;
+}
+
+body.zen-mode .hitokoto {
+    text-align: center;
+}
+
+body.zen-mode .header-search,
+body.zen-mode .quick-tabs {
+    width: 100%;
+    max-width: 560px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    body.zen-mode .header-left {
+        animation: none;
+    }
 }

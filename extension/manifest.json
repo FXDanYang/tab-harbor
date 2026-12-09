@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Tab Harbor",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "A new tab dashboard for organizing open tabs, quick links, todos, and saved tab sessions in one calm workspace.",
   "permissions": [
     "tabs",
