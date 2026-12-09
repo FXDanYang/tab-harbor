@@ -46,7 +46,16 @@ function playCloseSound() {
   }
 }
 
+function isReducedMotionPreferred() {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
 function shootConfetti(x, y) {
+  if (isReducedMotionPreferred()) return;
   const colors = [
     '#c8713a',
     '#e8a070',
@@ -62,6 +71,7 @@ function shootConfetti(x, y) {
 
   for (let i = 0; i < particleCount; i++) {
     const el = document.createElement('div');
+    el.dataset.confettiParticle = 'true';
 
     const isCircle = Math.random() > 0.5;
     const size = 5 + Math.random() * 6;
@@ -118,15 +128,19 @@ function shootConfetti(x, y) {
 function animateCardOut(card) {
   if (!card) return;
 
-  const rect = card.getBoundingClientRect();
-  shootConfetti(rect.left + rect.width / 2, rect.top + rect.height / 2);
+  if (!isReducedMotionPreferred()) {
+    const rect = card.getBoundingClientRect();
+    shootConfetti(rect.left + rect.width / 2, rect.top + rect.height / 2);
+  }
 
   card.classList.add('closing');
   setTimeout(() => {
     card.remove();
     checkAndShowEmptyState();
-  }, 300);
+  }, isReducedMotionPreferred() ? 16 : 300);
 }
+
+let activeToastHideTimer = null;
 
 function showToast(message, { action } = {}) {
   const toast = document.getElementById('toast');
@@ -134,6 +148,11 @@ function showToast(message, { action } = {}) {
   if (!toast || !toastText) return;
   const toastAction = document.getElementById('toastAction');
   if (!toast || !toastText) return;
+
+  if (activeToastHideTimer) {
+    clearTimeout(activeToastHideTimer);
+    activeToastHideTimer = null;
+  }
 
   toastText.textContent = message;
 
@@ -155,7 +174,10 @@ function showToast(message, { action } = {}) {
   }
 
   toast.classList.add('visible');
-  setTimeout(() => toast.classList.remove('visible'), 2500);
+  activeToastHideTimer = setTimeout(() => {
+    activeToastHideTimer = null;
+    toast.classList.remove('visible');
+  }, 2500);
 }
 
 function setImageFallbackAttributes(imgEl, fallbackUrl = '') {
@@ -191,11 +213,21 @@ function revealImageFallback(imgEl) {
     sibling.classList.contains('inline-favicon-fallback') ||
     sibling.classList.contains('popup-tab-favicon-fallback') ||
     sibling.classList.contains('quick-shortcut-fallback') ||
-    sibling.classList.contains('tab-picker-favicon-fallback')
+    sibling.classList.contains('tab-picker-favicon-fallback') ||
+    sibling.classList.contains('tab-preview-icon-fallback') ||
+    sibling.classList.contains('recent-visit-favicon-fallback') ||
+    sibling.classList.contains('bookmark-favicon-fallback') ||
+    sibling.classList.contains('recently-closed-favicon-fallback') ||
+    sibling.classList.contains('reading-list-favicon-fallback')
   ) {
     sibling.style.display = (
       sibling.classList.contains('inline-favicon-fallback') ||
-      sibling.classList.contains('tab-picker-favicon-fallback')
+      sibling.classList.contains('tab-picker-favicon-fallback') ||
+      sibling.classList.contains('tab-preview-icon-fallback') ||
+      sibling.classList.contains('recent-visit-favicon-fallback') ||
+      sibling.classList.contains('bookmark-favicon-fallback') ||
+      sibling.classList.contains('recently-closed-favicon-fallback') ||
+      sibling.classList.contains('reading-list-favicon-fallback')
     ) ? 'inline-flex' : 'flex';
   }
 }
@@ -245,6 +277,102 @@ if (!globalThis.__tabHarborImageFallbackBound) {
     handleImageFallbackError(target);
   }, true);
   globalThis.__tabHarborImageFallbackBound = true;
+}
+
+const FAVICON_CONTRAST_SELECTOR = '.group-nav-icon, .chip-favicon, .recent-visit-favicon, .bookmark-favicon, .tab-preview-icon, .quick-shortcut-icon:not(.quick-shortcut-icon-custom), .recently-closed-favicon, .reading-list-favicon';
+const faviconContrastCache = new Map();
+let faviconSampleCanvas = null;
+let faviconSampleCtx = null;
+
+function analyzeImageContrastTone(imgEl) {
+  if (!imgEl || !imgEl.complete || !imgEl.naturalWidth || !imgEl.naturalHeight) return '';
+  const cacheKey = String(imgEl.currentSrc || imgEl.src || '');
+  if (!cacheKey) return '';
+  if (faviconContrastCache.has(cacheKey)) return faviconContrastCache.get(cacheKey);
+
+  let tone = 'neutral';
+  try {
+    if (!faviconSampleCanvas) {
+      faviconSampleCanvas = document.createElement('canvas');
+      faviconSampleCanvas.width = 12;
+      faviconSampleCanvas.height = 12;
+      faviconSampleCtx = faviconSampleCanvas.getContext('2d', { willReadFrequently: true });
+    }
+    if (faviconSampleCtx) {
+      faviconSampleCtx.clearRect(0, 0, 12, 12);
+      faviconSampleCtx.drawImage(imgEl, 0, 0, 12, 12);
+      const data = faviconSampleCtx.getImageData(0, 0, 12, 12).data;
+      let visibleCount = 0;
+      let lumSum = 0;
+      let chromaSum = 0;
+      let hasDarkPixel = false;
+      for (let i = 0; i < data.length; i += 4) {
+        const a = data[i + 3];
+        if (a < 48) continue;
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        const maxC = Math.max(r, g, b);
+        const minC = Math.min(r, g, b);
+        lumSum += lum;
+        chromaSum += maxC - minC;
+        if (lum < 85) hasDarkPixel = true;
+        visibleCount += 1;
+      }
+      if (visibleCount === 0) {
+        tone = 'empty';
+      } else {
+        const avgLum = lumSum / visibleCount;
+        const avgChroma = chromaSum / visibleCount;
+        if (avgLum > 192 && !hasDarkPixel) {
+          tone = avgChroma < 30 ? 'light-mono' : 'light-tinted';
+        } else if (avgLum < 44 && avgChroma < 26) {
+          tone = 'dark-mono';
+        }
+      }
+    }
+  } catch {
+    tone = 'neutral';
+  }
+
+  if (faviconContrastCache.size > 300) faviconContrastCache.clear();
+  faviconContrastCache.set(cacheKey, tone);
+  return tone;
+}
+
+function applyImageContrastProtection(imgEl) {
+  if (!(imgEl instanceof HTMLImageElement)) return;
+  if (!imgEl.matches(FAVICON_CONTRAST_SELECTOR)) return;
+  if (imgEl.complete && (imgEl.naturalWidth === 0 || imgEl.naturalHeight === 0)) {
+    handleImageFallbackError(imgEl);
+    return;
+  }
+  const tone = analyzeImageContrastTone(imgEl);
+  if (tone === 'empty') {
+    handleImageFallbackError(imgEl);
+    return;
+  }
+  imgEl.classList.toggle('is-light-monochrome', tone === 'light-mono');
+  imgEl.classList.toggle('is-light-tinted', tone === 'light-tinted');
+  imgEl.classList.toggle('is-dark-monochrome', tone === 'dark-mono');
+}
+
+function reapplyIconContrastClasses() {
+  if (typeof document === 'undefined') return;
+  document.querySelectorAll(FAVICON_CONTRAST_SELECTOR).forEach(applyImageContrastProtection);
+}
+
+globalThis.reapplyIconContrastClasses = reapplyIconContrastClasses;
+
+if (!globalThis.__tabHarborImageContrastBound && typeof document !== 'undefined') {
+  document.addEventListener('load', event => {
+    const target = event.target;
+    if (target instanceof HTMLImageElement) {
+      applyImageContrastProtection(target);
+    }
+  }, true);
+  globalThis.__tabHarborImageContrastBound = true;
 }
 
 function renderMissionsEmptyState() {
@@ -302,8 +430,17 @@ function getGreeting() {
 }
 
 function getDateDisplay() {
-  const locale = uiLocale === 'zh-CN' ? 'zh-CN' : 'en-US';
-  return new Date().toLocaleDateString(locale, {
+  const now = new Date();
+  if (uiLocale === 'zh-CN') {
+    const datePart = now.toLocaleDateString('zh-CN', {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    });
+    const weekdayPart = now.toLocaleDateString('zh-CN', { weekday: 'long' });
+    return `${datePart} · ${weekdayPart}`;
+  }
+  return now.toLocaleDateString('en-US', {
     weekday: 'long',
     year: 'numeric',
     month: 'long',

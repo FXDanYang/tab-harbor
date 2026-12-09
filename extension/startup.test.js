@@ -7,29 +7,28 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 // @lat: [[startup#Optional fonts never block the workspace]]
-test('workspace mounts before optional network fonts become screen stylesheets', async () => {
+test('fonts are served locally and never block the workspace', async () => {
   const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
-  const fontLinks = [...html.matchAll(/<link\b[^>]*href="https:\/\/fonts.googleapis.com\/css[^>]*>/g)];
-  assert.equal(fontLinks.length, 1);
-  assert.match(fontLinks[0][0], /media="print"/);
-  assert.match(fontLinks[0][0], /id="optionalFonts"/);
+  assert.match(html, /<link rel="stylesheet" href="fonts\.css">/);
+  assert.doesNotMatch(html, /fonts\.googleapis\.com/);
+  assert.doesNotMatch(html, /optionalFonts/);
 
-  const fonts = { media: 'print' };
-  let finishMount;
+  const fontsCss = fs.readFileSync(path.join(__dirname, 'fonts.css'), 'utf8');
+  assert.match(fontsCss, /font-family: 'Public Sans'/);
+  assert.match(fontsCss, /font-display: swap/);
+  assert.ok(fs.existsSync(path.join(__dirname, 'fonts', 'public-sans.woff2')));
+  assert.ok(fs.existsSync(path.join(__dirname, 'fonts', 'libre-caslon-display-400.woff2')));
+
   let mountStarted = false;
   const context = vm.createContext({
-    document: { getElementById: () => fonts },
+    document: { getElementById: () => null },
     TabHarborDashboardRuntime: {
       mountDashboardRuntime: () => {
         mountStarted = true;
-        return new Promise(resolve => { finishMount = resolve; });
+        return Promise.resolve();
       },
     },
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8'), context);
   assert.equal(mountStarted, true);
-  assert.equal(fonts.media, 'print');
-  finishMount();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(fonts.media, 'all');
 });

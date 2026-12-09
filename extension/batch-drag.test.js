@@ -370,7 +370,7 @@ test('section header above all cards adds global close-duplicates and merge-all'
   // section header; close-duplicates appears only while some card-visible URL
   // is duplicated anywhere in the window (getRealTabs scope — internal pages
   // and the dashboard's own new-tab page never inflate the count).
-  assert.match(runtimeJs, /function buildOpenTabsSectionActions\(\) \{[\s\S]{0,500}const counts = \{\};\s*for \(const tab of getRealTabs\(\)\) \{[\s\S]{0,200}const dupeUrls = Object\.entries\(counts\)\s*\.filter\(\(\[, c\]\) => c > 1\)/);
+  assert.match(runtimeJs, /function buildOpenTabsSectionActions\(\) \{[\s\S]{0,1600}const counts = \{\};\s*for \(const tab of getRealTabs\(\)\) \{[\s\S]{0,200}const dupeUrls = Object\.entries\(counts\)\s*\.filter\(\(\[, c\]\) => c > 1\)/);
   assert.match(runtimeJs, /data-action="dedup-keep-one" data-dupe-urls="\$\{dupeUrlsEncoded\}"/);
   assert.match(runtimeJs, /data-action="group-card-tabs" data-scope="all"/);
   assert.match(runtimeJs, /openTabsSectionCount\.innerHTML = buildOpenTabsSectionActions\(\);/);
@@ -436,7 +436,7 @@ test('user-created Chrome groups become first-class cards; their tabs leave doma
   // buildDomainGroups queries unmanaged groups regardless of the sync toggle
   // (recognition is toggle-independent; the toggle only controls the push).
   assert.match(runtimeJs, /let userChromeGroups = \[\];\s*if \(typeof queryUserChromeGroups === 'function'\) \{/);
-  assert.match(runtimeJs, /userChromeGroups = await queryUserChromeGroups\(windowId\);/);
+  assert.match(runtimeJs, /userChromeGroups = await queryUserChromeGroups\([\s\S]{0,120}Number\.isFinite\(Number\(windowId\)\) \? Number\(windowId\) : NaN/);
   assert.match(runtimeJs, /const chromeOwnedTabIds = new Set\(\(userChromeGroups \|\| \[\]\)\.flatMap\(g => g\.tabIds \|\| \[\]\)\);/);
   // C7 fallback must exclude dashboard-managed mirror groups: only unmanaged
   // native-group tabs are treated as user-owned, otherwise mirror tabs vanish.
@@ -876,7 +876,7 @@ test('per-chip duplicate count badges are not rendered', () => {
 
 test('the bottom of the tab list keeps the same hairline as the middle rows', () => {
   const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
-  assert.match(css, /\.page-chip \{\s*[\s\S]{0,200}border-bottom: 1px solid rgba\(154, 145, 138, 0\.12\);/);
+  assert.match(css, /\.page-chip \{\s*[\s\S]{0,300}border-bottom: 1px solid color-mix\(in srgb, var\(--warm-gray\) 52%, transparent\);/);
   assert.doesNotMatch(css, /\.page-chip:last-child,[\s\S]*\.page-chip-overflow \{\s*border-bottom: none;/);
 });
 
@@ -1268,6 +1268,7 @@ test('saved-session close paths return fulfilled source-tab results without undo
 test('a failed sleep refresh cannot prune manual membership or overwrite a newer save', async () => {
   const fns = new Function(`
     let openTabs = [];
+    let openTabsScope = 'window';
     let allOpenTabIds = [];
     let hasAuthoritativeOpenTabsSnapshot = false;
     let sessionGroupsMutationQueue = Promise.resolve();
@@ -1558,6 +1559,7 @@ test('openSavedTabsInCurrentWindow returns background discard requests after cre
   `)();
 
   globalThis.getCurrentWindowId = async () => 501;
+  globalThis.getDashboardWindowIdForOpenTabs = async () => 501;
   globalThis.chrome = {
     windows: { getCurrent: async () => ({ id: 501 }) },
     tabs: {
@@ -1587,6 +1589,7 @@ test('openSavedTabsInCurrentWindow returns background discard requests after cre
     { tabId: 1003, url: 'https://c.test' },
   ]);
   delete globalThis.getCurrentWindowId;
+  delete globalThis.getDashboardWindowIdForOpenTabs;
   delete globalThis.chrome;
 });
 

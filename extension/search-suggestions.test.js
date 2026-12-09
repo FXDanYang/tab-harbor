@@ -9,9 +9,11 @@ const path = require('node:path');
 
 const {
   assembleSuggestions,
+  buildBookmarkSuggestions,
   buildHistorySuggestions,
   buildOpenTabSuggestions,
   buildQuickShortcutSuggestions,
+  buildRecentlyClosedSuggestions,
   buildSessionTabSuggestions,
   filterSuggestions,
   scoreSuggestion,
@@ -134,4 +136,32 @@ test('assembleSuggestions filters out non-matching sources', () => {
   );
   assert.equal(out.length, 1);
   assert.equal(out[0].type, 'session');
+});
+
+test('assembleSuggestions includes bookmarks and recently closed and dedupes URLs by priority', () => {
+  const out = assembleSuggestions(
+    {
+      tabs: [{ url: 'https://shared.example/', title: 'Open Shared', id: 7 }],
+      shortcuts: [],
+      bookmarks: [
+        { url: 'https://shared.example/', title: 'Bookmark Shared' },
+        { url: 'https://bm.example/', title: 'Design Guide', label: 'Bar / Design' },
+      ],
+      sessions: [],
+      closed: [{ url: 'https://closed.example/', title: 'Recently Closed Design' }],
+      history: [],
+    },
+    'design'
+  );
+  assert.deepEqual(out.map(r => r.type), ['bookmark', 'closed']);
+
+  const deduped = assembleSuggestions(
+    {
+      tabs: [{ url: 'https://shared.example/', title: 'Open Shared', id: 7 }],
+      bookmarks: [{ url: 'https://shared.example/', title: 'Bookmark Shared' }],
+    },
+    'shared'
+  );
+  assert.equal(deduped.length, 1);
+  assert.equal(deduped[0].type, 'tab');
 });

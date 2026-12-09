@@ -20,23 +20,28 @@ function normalizeSuggestionText(value = '') {
  * Simple relevance score: 0 = no match, higher = better.
  * Matches title, URL, hostname and label with prefix/word bonuses.
  */
-function scoreSuggestion(item, queryTokens) {
-  const text = normalizeSuggestionText(item.title || item.label || item.url || '');
+function scoreSuggestion(item, queryTokens, tokenBoundaryRegexes = null) {
+  const title = item.title || item.label || item.url || '';
+  const text = normalizeSuggestionText(title);
   if (!text || !queryTokens.length) return 0;
 
   let score = 0;
   const haystack = text;
   const urlText = normalizeSuggestionText(item.url || '');
 
-  for (const token of queryTokens) {
+  for (let i = 0; i < queryTokens.length; i += 1) {
+    const token = queryTokens[i];
     if (!token) continue;
+    const inTitle = haystack.includes(token);
+    const inUrl = urlText.includes(token);
+    if (!inTitle && !inUrl) return 0;
     if (haystack.startsWith(token)) score += 8;
-    else if (haystack.includes(token)) score += 4;
-    if (urlText.includes(token)) score += 2;
-    // Word-boundary bonus: token appears at a word start.
-    const wordMatch = new RegExp(`(^|[\\s./:_-])${escapeRegExp(token)}`, 'i');
+    else if (inTitle) score += 4;
+    if (inUrl) score += 2;
+    const wordMatch = tokenBoundaryRegexes
+      ? tokenBoundaryRegexes[i]
+      : new RegExp(`(^|[\\s./:_-])${escapeRegExp(token)}`, 'i');
     if (wordMatch.test(haystack)) score += 3;
-    if (!haystack.includes(token) && !urlText.includes(token)) return 0;
   }
   return score;
 }
@@ -126,20 +131,58 @@ function buildHistorySuggestions(historyItems = []) {
   return rows;
 }
 
+function buildBookmarkSuggestions(bookmarks = []) {
+  const seen = new Set();
+  const rows = [];
+  for (const item of bookmarks || []) {
+    if (!item || !item.url) continue;
+    if (seen.has(item.url)) continue;
+    seen.add(item.url);
+    rows.push({
+      type: 'bookmark',
+      url: item.url,
+      title: item.title || item.url,
+      label: item.label || '',
+      favIconUrl: '',
+    });
+  }
+  return rows;
+}
+
+function buildRecentlyClosedSuggestions(closedItems = []) {
+  const seen = new Set();
+  const rows = [];
+  for (const item of closedItems || []) {
+    if (!item || !item.url) continue;
+    if (seen.has(item.url)) continue;
+    seen.add(item.url);
+    rows.push({
+      type: 'closed',
+      url: item.url,
+      title: item.title || item.url,
+      favIconUrl: item.favIconUrl || '',
+    });
+  }
+  return rows;
+}
+
 /* ----------------------------------------------------------------
    Query filtering
    ---------------------------------------------------------------- */
 
-const SUGGESTION_SOURCE_ORDER = ['tab', 'shortcut', 'session', 'history'];
+const SUGGESTION_SOURCE_ORDER = ['tab', 'shortcut', 'bookmark', 'session', 'closed', 'history'];
 
 function filterSuggestions(rows = [], query = '') {
   const q = normalizeSuggestionText(query);
   const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
   if (!tokens.length) return rows.slice(0, 12);
 
-  const scored = rows
-    .map(item => ({ item, score: scoreSuggestion(item, tokens) }))
-    .filter(entry => entry.score > 0);
+  const tokenRegexes = tokens.map(token => new RegExp(`(^|[\\s./:_-])${escapeRegExp(token)}`, 'i'));
+  const scored = [];
+  for (const item of rows) {
+    const score = scoreSuggestion(item, tokens, tokenRegexes);
+    if (score > 0) scored.push({ item, score });
+  }
   scored.sort((a, b) => {
     // Same source → score desc; different sources keep stable source order.
     if (a.item.type !== b.item.type) {
@@ -147,18 +190,29 @@ function filterSuggestions(rows = [], query = '') {
     }
     return b.score - a.score;
   });
-  return scored.slice(0, 12).map(entry => entry.item);
+  const seenUrls = new Set();
+  const deduped = [];
+  for (const entry of scored) {
+    const url = entry.item.url || '';
+    if (url && seenUrls.has(url)) continue;
+    if (url) seenUrls.add(url);
+    deduped.push(entry.item);
+    if (deduped.length >= 12) break;
+  }
+  return deduped;
 }
 
 /* ----------------------------------------------------------------
    Assembly
    ---------------------------------------------------------------- */
 
-function assembleSuggestions({ tabs = [], shortcuts = [], sessions = [], history = [] }, query = '') {
+function assembleSuggestions({ tabs = [], shortcuts = [], bookmarks = [], sessions = [], closed = [], history = [] }, query = '') {
   const all = [
     ...buildOpenTabSuggestions(tabs),
     ...buildQuickShortcutSuggestions(shortcuts),
+    ...buildBookmarkSuggestions(bookmarks),
     ...buildSessionTabSuggestions(sessions),
+    ...buildRecentlyClosedSuggestions(closed),
     ...buildHistorySuggestions(history),
   ];
   return filterSuggestions(all, query);
@@ -170,9 +224,11 @@ function assembleSuggestions({ tabs = [], shortcuts = [], sessions = [], history
 
 globalThis.TabHarborSearchSuggestions = {
   assembleSuggestions,
+  buildBookmarkSuggestions,
   buildHistorySuggestions,
   buildOpenTabSuggestions,
   buildQuickShortcutSuggestions,
+  buildRecentlyClosedSuggestions,
   buildSessionTabSuggestions,
   filterSuggestions,
   scoreSuggestion,
@@ -181,9 +237,11 @@ globalThis.TabHarborSearchSuggestions = {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     assembleSuggestions,
+    buildBookmarkSuggestions,
     buildHistorySuggestions,
     buildOpenTabSuggestions,
     buildQuickShortcutSuggestions,
+    buildRecentlyClosedSuggestions,
     buildSessionTabSuggestions,
     filterSuggestions,
     scoreSuggestion,

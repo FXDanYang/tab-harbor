@@ -128,6 +128,10 @@ const {
 
 // Visible open tabs for this dashboard window — populated by fetchOpenTabs()
 let openTabs = [];
+// Open-tabs scope: 'window' lists this window only; 'all' lists every window.
+// Persisted so the choice survives reloads and new tabs.
+const OPEN_TABS_SCOPE_KEY = 'openTabsScope';
+let openTabsScope = 'window';
 let allOpenTabIds = [];
 // A failed Chrome query must never be interpreted as proof that every tab was
 // closed. Session-group pruning is destructive, so it requires this snapshot.
@@ -347,10 +351,13 @@ function pruneGroupTabOrderState(state, groups = []) {
 
 async function loadGroupTabOrder(groups = []) {
   const stored = await chrome.storage.local.get(GROUP_TAB_ORDER_KEY);
-  const nextState = normalizeGroupTabOrderState(stored[GROUP_TAB_ORDER_KEY]);
+  const rawStored = stored[GROUP_TAB_ORDER_KEY];
+  const nextState = normalizeGroupTabOrderState(rawStored);
   const prunedState = pruneGroupTabOrderState(nextState, groups);
   groupTabOrderState = prunedState;
-  await chrome.storage.local.set({ [GROUP_TAB_ORDER_KEY]: prunedState });
+  if (JSON.stringify(prunedState) !== JSON.stringify(rawStored && typeof rawStored === 'object' ? rawStored : {})) {
+    await chrome.storage.local.set({ [GROUP_TAB_ORDER_KEY]: prunedState });
+  }
   return prunedState;
 }
 
@@ -923,12 +930,29 @@ function warmHitokotoCacheInBackground() {
   }).catch(() => { /* silently fail */ });
 }
 
+async function loadOpenTabsScope() {
+  try {
+    const stored = await chrome.storage.local.get(OPEN_TABS_SCOPE_KEY);
+    openTabsScope = stored?.[OPEN_TABS_SCOPE_KEY] === 'all' ? 'all' : 'window';
+  } catch {
+    openTabsScope = 'window';
+  }
+}
+
+async function saveOpenTabsScope(nextScope) {
+  openTabsScope = nextScope === 'all' ? 'all' : 'window';
+  try {
+    await chrome.storage.local.set({ [OPEN_TABS_SCOPE_KEY]: openTabsScope });
+  } catch { /* persistence is best-effort; the session keeps working */ }
+}
+
 /**
  * fetchOpenTabs()
  *
  * Reads the open tabs of the dashboard's window directly from Chrome
- * (all windows when the dashboard window id is unavailable). Flags Tab
- * Harbor's own pages via isTabOut so duplicate new tabs can be detected.
+ * (all windows when the dashboard window id is unavailable, or when the
+ * open-tabs scope is switched to "all"). Flags Tab Harbor's own pages via
+ * isTabOut so duplicate new tabs can be detected.
  */
 async function fetchOpenTabs() {
   await waitForSessionGroupTabReplacementMigrations();
@@ -937,7 +961,7 @@ async function fetchOpenTabs() {
     const tabs = await chrome.tabs.query({});
     allOpenTabIds = tabs.map(tab => tab?.id).filter(tabId => tabId != null);
     hasAuthoritativeOpenTabsSnapshot = true;
-    const visibleTabs = currentWindowId == null
+    const visibleTabs = openTabsScope === 'all' || currentWindowId == null
       ? tabs
       : tabs.filter(t => t.windowId === currentWindowId);
 
@@ -966,6 +990,15 @@ async function fetchOpenTabs() {
         favIconUrl: t.favIconUrl || '',
         isSuspended: Boolean(suspended.isSuspended),
         discarded: t.discarded || false,
+        // Extra live tab state for the hover preview card.
+        audible: Boolean(t.audible),
+        muted: Boolean(t.mutedInfo?.muted),
+        status: t.status || '',
+        incognito: Boolean(t.incognito),
+        openerTabId: Number.isInteger(t.openerTabId) ? Number(t.openerTabId) : null,
+        lastAccessed: Number.isFinite(t.lastAccessed) ? Number(t.lastAccessed) : null,
+        tabWidth: Number.isFinite(t.width) ? Number(t.width) : null,
+        tabHeight: Number.isFinite(t.height) ? Number(t.height) : null,
         // Flag Tab Harbor's own pages so we can detect duplicate new tabs
         isTabOut: isTabHarborNewTabUrl(rawUrl),
       };
@@ -1127,6 +1160,13 @@ function ensureSessionGroupTabReplacementSubscription() {
 }
 
 async function queryTabsForDashboardWindow() {
+  if (openTabsScope === 'all') {
+    try {
+      return await chrome.tabs.query({});
+    } catch {
+      return [];
+    }
+  }
   const currentWindowId = await getDashboardWindowIdForOpenTabs();
   if (currentWindowId == null) return chrome.tabs.query({});
 
@@ -1154,7 +1194,10 @@ async function loadSessionGroups(openTabIds = []) {
     // A load with an untrusted snapshot is read-only. This preserves manual
     // groups across transient query failures during a sleep/discard action.
     if (mayPrune) {
-      await chrome.storage.local.set({ [SESSION_GROUPS_KEY]: resolvedState });
+      const rawStored = stored[SESSION_GROUPS_KEY];
+      if (JSON.stringify(resolvedState) !== JSON.stringify(rawStored && typeof rawStored === 'object' ? rawStored : { groups: [], assignments: {} })) {
+        await chrome.storage.local.set({ [SESSION_GROUPS_KEY]: resolvedState });
+      }
     }
     return resolvedState;
   });
@@ -1265,6 +1308,7 @@ function ensureChromeTabGroupsSubscription() {
 
   if (chromeTabGroupsUnsubscribe) return;
   chromeTabGroupsUnsubscribe = subscribeToChromeTabGroupChanges((event = {}) => {
+    tabPreviewChromeGroupCache.clear();
     // C14: a tab dragged into a native group OUTSIDE the dashboard (browser
     // strip drag, another window's new-tab page, context menu) leaves a stale
     // manual-group assignment behind. When the event carries a tab that now
@@ -1903,8 +1947,10 @@ async function saveTabsAsSession(tabs, selectedTabIds, source = 'manual', name =
 
 async function saveCurrentWindowTabSession() {
   const realTabs = await refreshTabSessionModel();
-  const currentWindowId = await getCurrentWindowId();
-  const windowTabs = realTabs.filter(tab => tab.windowId === currentWindowId);
+  const currentWindowId = (await getDashboardWindowIdForOpenTabs()) ?? (await getCurrentWindowId());
+  const windowTabs = currentWindowId != null
+    ? realTabs.filter(tab => tab.windowId === currentWindowId)
+    : realTabs;
   const result = await saveTabsAsSession(
     windowTabs,
     windowTabs.map(tab => String(tab.id)),
@@ -2016,16 +2062,17 @@ async function submitTodoEditor() {
   await renderDeferredColumn();
 }
 
-async function getTabSessionPickerContext() {
+async function getTabSessionPickerContext({ includeAllVisibleWindows = false } = {}) {
   await refreshTabSessionModel();
-  const currentWindowId = await getCurrentWindowId();
+  const currentWindowId = (await getDashboardWindowIdForOpenTabs()) ?? (await getCurrentWindowId());
+  const limitToCurrentWindow = !includeAllVisibleWindows && openTabsScope !== 'all' && currentWindowId != null;
   const groups = domainGroups
     .map(group => ({
       key: String(group.domain),
       label: getGroupDisplayLabel(group),
       manualGroupId: String(group.manualGroupId || ''),
       tabs: getOrderedUniqueTabsForGroup(group)
-        .filter(tab => tab.windowId === currentWindowId)
+        .filter(tab => !limitToCurrentWindow || tab.windowId === currentWindowId)
         .filter(tab => runtimeIsRestorableTabUrl ? runtimeIsRestorableTabUrl(tab.url || '') : true)
         .map(tab => ({
           id: tab.id,
@@ -2086,7 +2133,8 @@ async function openTabSessionPicker({
   initialTabIds = null,
   scopeTabIds = null,
 } = {}) {
-  const context = await getTabSessionPickerContext();
+  const includeAllVisibleWindows = openTabsScope === 'all' || (Array.isArray(scopeTabIds) && scopeTabIds.length > 0);
+  const context = await getTabSessionPickerContext({ includeAllVisibleWindows });
   const savedSessions = runtimeGetSavedTabSessions ? await runtimeGetSavedTabSessions() : [];
   const scopedGroups = getScopedTabSessionPickerGroups(context.groups, scopeTabIds);
   const allIds = getTabSessionPickerAllIds(scopedGroups);
@@ -2103,7 +2151,8 @@ async function openTabSessionPicker({
     selectedTabIds: initialSelectedIds,
     newSessionName: tabSessionPickerState.newSessionName || '',
     targetSessionId: tabSessionPickerState.targetSessionId || String(savedSessions[0]?.id || ''),
-    windowId: await getCurrentWindowId(),
+    alsoAddToReadingList: Boolean(tabSessionPickerState.alsoAddToReadingList),
+    windowId: (await getDashboardWindowIdForOpenTabs()) ?? (await getCurrentWindowId()),
     groups: scopedGroups,
     savedSessions,
   };
@@ -2118,6 +2167,7 @@ function closeTabSessionPicker() {
     selectedTabIds: [],
     newSessionName: '',
     targetSessionId: '',
+    alsoAddToReadingList: false,
     windowId: null,
     groups: [],
     savedSessions: [],
@@ -2207,6 +2257,7 @@ function renderTabSessionPicker(groups = tabSessionPickerState.groups) {
         </button>
       </div>
       <div class="session-picker-list">${listHtml}</div>
+      ${pickerGroups.length ? `
       <div class="session-picker-footer">
         <span class="session-picker-count">${runtimeT ? runtimeT('sessionPickerSelectedCount', { count: selectedCount }) : `${selectedCount} selected`}</span>
         <div class="session-picker-save-mode" role="group" aria-label="${runtimeT ? runtimeT('sessionPickerModeLabel') : 'Save mode'}">
@@ -2225,6 +2276,10 @@ function renderTabSessionPicker(groups = tabSessionPickerState.groups) {
             }).join('')
             : `<option value="">${runtimeT ? runtimeT('sessionPickerNoSavedSessions') : 'No saved sessions yet'}</option>`}
         </select>
+        <label class="session-picker-sync-toggle">
+          <input type="checkbox" data-action="toggle-session-picker-sync-reading"${tabSessionPickerState.alsoAddToReadingList ? ' checked' : ''}>
+          <span>${runtimeT ? runtimeT('sessionPickerAlsoSyncReading') : 'Also add to Chrome Reading List'}</span>
+        </label>
         <button class="action-btn save-tabs" type="button" data-action="save-selected-session-tabs"${selectedCount ? '' : ' disabled'}>
           ${mode === 'replace'
             ? (runtimeT ? runtimeT('sessionPickerReplaceExisting') : 'Replace group')
@@ -2232,8 +2287,21 @@ function renderTabSessionPicker(groups = tabSessionPickerState.groups) {
             ? (runtimeT ? runtimeT('sessionPickerAddToExisting') : 'Add to session')
             : (runtimeT ? runtimeT('sessionPickerSaveAndClose') : 'Save and close')}
         </button>
-      </div>
+      </div>` : ''}
     </section>`;
+}
+
+async function syncTabsToChromeReadingList(tabs = []) {
+  if (typeof addReadingListEntry !== 'function') return 0;
+  let added = 0;
+  for (const tab of Array.isArray(tabs) ? tabs : []) {
+    if (!tab?.url) continue;
+    try {
+      const ok = await addReadingListEntry(tab.url, tab.title || '', { render: false });
+      if (ok) added += 1;
+    } catch { /* ignore individual entry errors */ }
+  }
+  return added;
 }
 
 async function submitTabSessionPicker() {
@@ -2243,11 +2311,18 @@ async function submitTabSessionPicker() {
     return;
   }
 
+  const alsoSyncReading = Boolean(tabSessionPickerState.alsoAddToReadingList);
+  const pickerMode = tabSessionPickerState.mode;
+  const selectedIdSet = new Set(selectedIds);
+  const selectedTabsForSync = (Array.isArray(tabSessionPickerState.groups) ? tabSessionPickerState.groups : [])
+    .flatMap(group => Array.isArray(group?.tabs) ? group.tabs : [])
+    .filter(tab => selectedIdSet.has(String(tab?.id || '')));
+
   try {
-    if (tabSessionPickerState.mode === 'existing' || tabSessionPickerState.mode === 'replace') {
+    if (pickerMode === 'existing' || pickerMode === 'replace') {
       const targetSessionId = tabSessionPickerState.targetSessionId || String(tabSessionPickerState.savedSessions?.[0]?.id || '');
       if (!targetSessionId) throw new Error('Session not found');
-      const result = tabSessionPickerState.mode === 'replace'
+      const result = pickerMode === 'replace'
         ? await replaceTabsInExistingSavedSession(targetSessionId, selectedIds)
         : await appendTabsToExistingSavedSession(targetSessionId, selectedIds);
       tabSessionPickerState = {
@@ -2255,10 +2330,14 @@ async function submitTabSessionPicker() {
         open: false,
         newSessionName: '',
       };
+      if (alsoSyncReading) await syncTabsToChromeReadingList(selectedTabsForSync);
       await renderDashboard();
+      if (typeof openDrawerToWatchlist === 'function') {
+        await openDrawerToWatchlist({ highlightSessionId: targetSessionId });
+      }
       const skipped = result?.skippedDuplicateCount || 0;
       const closedCount = result?.closedCount || 0;
-      if (tabSessionPickerState.mode === 'replace') {
+      if (pickerMode === 'replace') {
         showToast(runtimeT
           ? runtimeT('toastSessionReplaced', { count: result?.selectedCount || 0, closedCount })
           : `Replaced group with ${result?.selectedCount || 0} tabs; closed ${closedCount} originals`);
@@ -2271,6 +2350,7 @@ async function submitTabSessionPicker() {
     }
 
     const newSessionName = String(tabSessionPickerState.newSessionName || '').trim();
+    const pickerSource = tabSessionPickerState.source || 'selected';
     tabSessionPickerState = {
       ...tabSessionPickerState,
       open: false,
@@ -2278,9 +2358,15 @@ async function submitTabSessionPicker() {
     };
     const result = await saveSelectedTabSession(
       selectedIds,
-      tabSessionPickerState.source || 'selected',
+      pickerSource,
       newSessionName
     );
+    if (alsoSyncReading) {
+      await syncTabsToChromeReadingList(result?.session?.tabs || selectedTabsForSync);
+    }
+    if (typeof openDrawerToWatchlist === 'function') {
+      await openDrawerToWatchlist({ highlightSessionId: result?.session?.id || '' });
+    }
     showToast(runtimeT
       ? runtimeT('toastSessionSaved', {
         count: result?.session?.tabs?.length || 0,
@@ -2299,7 +2385,7 @@ async function openSavedTabsInCurrentWindow(tabs = []) {
   const firstTab = firstEntry?.tab;
   if (!firstTab?.url) return { restoredTabs: [], windowId: null, backgroundTabDiscards: [] };
 
-  const currentWindowId = await getCurrentWindowId();
+  const currentWindowId = (await getDashboardWindowIdForOpenTabs()) ?? (await getCurrentWindowId());
   const firstCreatedTab = currentWindowId != null
     ? await chrome.tabs.create({
       windowId: currentWindowId,
@@ -2624,6 +2710,8 @@ function animateNavButtonNode(button, previousRect) {
   const deltaX = previousRect.left - nextRect.left;
   const deltaY = previousRect.top - nextRect.top;
   if (!deltaX && !deltaY) return;
+  // Never fling icons from far offscreen or across massive re-layouts.
+  if (Math.hypot(deltaX, deltaY) > 420) return;
 
   const travel = Math.hypot(deltaX, deltaY);
   const duration = prefersReducedMotion()
@@ -2637,7 +2725,51 @@ function animateNavButtonNode(button, previousRect) {
       ? `transform ${duration}ms cubic-bezier(0.22, 1, 0.36, 1)`
       : 'none';
     button.style.transform = '';
+    if (duration) {
+      button.addEventListener('transitionend', () => {
+        button.style.transition = '';
+      }, { once: true });
+    }
   });
+}
+
+function animateNavButtonEnter(button, index = 0) {
+  if (!button || prefersReducedMotion()) return;
+  // Shared fadeUp entrance cadence (matching mission cards & bookmarks panel).
+  button.style.setProperty('--nav-enter-delay', `${Math.min(index * 12, 120)}ms`);
+  button.classList.add('is-appearing');
+  const cleanup = () => {
+    button.classList.remove('is-appearing');
+    button.style.removeProperty('--nav-enter-delay');
+  };
+  button.addEventListener('animationend', cleanup, { once: true });
+  setTimeout(cleanup, 720);
+}
+
+function animateNavButtonExit(node, rect) {
+  if (!node || !rect || prefersReducedMotion()) return;
+  const clone = node.cloneNode(true);
+  clone.classList.add('is-exiting');
+  clone.setAttribute('aria-hidden', 'true');
+  Object.assign(clone.style, {
+    position: 'fixed',
+    left: `${rect.left}px`,
+    top: `${rect.top}px`,
+    width: `${rect.width}px`,
+    height: `${rect.height}px`,
+    margin: '0',
+    zIndex: '5',
+    pointerEvents: 'none',
+    transition: 'none',
+  });
+  document.body.appendChild(clone);
+  requestAnimationFrame(() => {
+    // Calm dissolve in place so disappearing icons never shoot across the header.
+    clone.style.transition = 'opacity 0.2s ease, transform 0.2s ease';
+    clone.style.opacity = '0';
+    clone.style.transform = 'scale(0.96)';
+  });
+  setTimeout(() => clone.remove(), 220);
 }
 
 function animateNavButtons(navListEl, previousRects) {
@@ -3863,10 +3995,10 @@ async function runDefaultSearch(query) {
    the quiet visual language of the rest of the dashboard.
    ---------------------------------------------------------------- */
 
-const SEARCH_SUGGESTION_SOURCES = ['tab', 'shortcut', 'session', 'history'];
+const SEARCH_SUGGESTION_SOURCES = ['tab', 'shortcut', 'bookmark', 'session', 'closed', 'history'];
 const SEARCH_SUGGESTIONS_MAX = 12;
 const SEARCH_HISTORY_CACHE_TTL_MS = 30000;
-const SEARCH_SUGGESTION_DEBOUNCE_MS = 120;
+const SEARCH_SUGGESTION_DEBOUNCE_MS = 90;
 
 function getSearchSuggestionsInput() {
   return document.getElementById('headerSearchInput');
@@ -3874,6 +4006,15 @@ function getSearchSuggestionsInput() {
 
 function getSearchSuggestionsPanel() {
   return document.getElementById('headerSearchSuggestions');
+}
+
+function syncHeaderSearchChrome() {
+  const input = getSearchSuggestionsInput();
+  const clearBtn = document.getElementById('headerSearchClear');
+  const kbdHint = document.getElementById('headerSearchKbd');
+  const hasValue = Boolean(input && input.value.length > 0);
+  if (clearBtn) clearBtn.hidden = !hasValue;
+  if (kbdHint) kbdHint.hidden = hasValue;
 }
 
 function searchSuggestionsAvailable() {
@@ -3884,13 +4025,39 @@ function getSearchSuggestionSectionLabel(type) {
   switch (type) {
     case 'tab': return runtimeT ? runtimeT('suggestSectionTabs') : 'Open tabs';
     case 'shortcut': return runtimeT ? runtimeT('suggestSectionShortcuts') : 'Quick links';
+    case 'bookmark': return runtimeT ? runtimeT('suggestSectionBookmarks') : 'Bookmarks';
     case 'session': return runtimeT ? runtimeT('suggestSectionSessions') : 'Saved sessions';
+    case 'closed': return runtimeT ? runtimeT('suggestSectionRecentlyClosed') : 'Recently closed';
     case 'history': return runtimeT ? runtimeT('suggestSectionHistory') : 'History';
     default: return '';
   }
 }
 
+let searchSuggestionSourcesCache = {
+  shortcuts: null,
+  sessions: null,
+  listenerBound: false,
+};
+
+function bindSearchSuggestionCacheInvalidation() {
+  if (searchSuggestionSourcesCache.listenerBound || !chrome.storage?.onChanged?.addListener) return;
+  searchSuggestionSourcesCache.listenerBound = true;
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName && areaName !== 'local') return;
+    if (Object.prototype.hasOwnProperty.call(changes, 'quickShortcuts')) {
+      searchSuggestionSourcesCache.shortcuts = null;
+    }
+    if (Object.prototype.hasOwnProperty.call(changes, 'savedTabSessions')) {
+      searchSuggestionSourcesCache.sessions = null;
+      if (typeof renderReadingListPanel === 'function' && (deferredPanelOpen && drawerView === 'readingList')) {
+        void renderReadingListPanel();
+      }
+    }
+  });
+}
+
 async function loadSearchSuggestionSources() {
+  bindSearchSuggestionCacheInvalidation();
   // Tabs come from the dashboard's own in-memory snapshot (already filtered to
   // the current window and canonicalized).
   const tabs = getRealTabs().map(tab => ({
@@ -3901,26 +4068,51 @@ async function loadSearchSuggestionSources() {
     windowId: tab.windowId,
   }));
 
-  // Read shortcuts and sessions in parallel: both are independent
-  // chrome.storage calls, and running them concurrently keeps the whole
-  // suggestion refresh shorter, so fewer chrome.* calls are still queued when
-  // the user hits Enter to search.
-  const [shortcuts, sessions] = await Promise.all([
+  const [shortcuts, sessions, closed] = await Promise.all([
     (async () => {
+      if (Array.isArray(searchSuggestionSourcesCache.shortcuts)) {
+        return searchSuggestionSourcesCache.shortcuts;
+      }
       if (typeof globalThis.TabOutThemeControls?.getQuickShortcuts === 'function') {
-        return await globalThis.TabOutThemeControls.getQuickShortcuts();
+        const loaded = await globalThis.TabOutThemeControls.getQuickShortcuts();
+        searchSuggestionSourcesCache.shortcuts = Array.isArray(loaded) ? loaded : [];
+        return searchSuggestionSourcesCache.shortcuts;
       }
       return [];
     })(),
     (async () => {
+      if (Array.isArray(searchSuggestionSourcesCache.sessions)) {
+        return searchSuggestionSourcesCache.sessions;
+      }
       if (typeof runtimeGetSavedTabSessions === 'function') {
-        return await runtimeGetSavedTabSessions();
+        const loaded = await runtimeGetSavedTabSessions();
+        searchSuggestionSourcesCache.sessions = Array.isArray(loaded) ? loaded : [];
+        return searchSuggestionSourcesCache.sessions;
+      }
+      return [];
+    })(),
+    (async () => {
+      if (typeof getRecentlyClosedTabsList === 'function') {
+        return await getRecentlyClosedTabsList().catch(() => []);
       }
       return [];
     })(),
   ]);
 
-  return { tabs, shortcuts, sessions };
+  const bookmarks = [];
+  if (typeof bookmarksNodeMap !== 'undefined' && bookmarksNodeMap instanceof Map) {
+    for (const node of bookmarksNodeMap.values()) {
+      if (node && !node.folder && node.url) {
+        bookmarks.push({
+          url: node.url,
+          title: node.title || node.url,
+          label: Array.isArray(node.parentTitles) ? node.parentTitles.join(' / ') : '',
+        });
+      }
+    }
+  }
+
+  return { tabs, shortcuts, bookmarks, sessions, closed };
 }
 
 async function loadSearchHistoryCache() {
@@ -3991,6 +4183,7 @@ async function refreshSearchSuggestions(force = false) {
   const allRows = [
     ...sources.tabs.map(tab => ({ type: 'tab', url: tab.url, title: tab.title || tab.url, favIconUrl: tab.favIconUrl, tabId: tab.id, windowId: tab.windowId })),
     ...sources.shortcuts.map(shortcut => ({ type: 'shortcut', url: shortcut.url, title: shortcut.label || shortcut.url, label: shortcut.label || '', favIconUrl: shortcut.icon || '' })),
+    ...(sources.bookmarks || []).map(bm => ({ type: 'bookmark', url: bm.url, title: bm.title || bm.url, label: bm.label || '', favIconUrl: '' })),
     ...sources.sessions.map(session => ({
       type: 'session',
       url: session.url,
@@ -3998,6 +4191,7 @@ async function refreshSearchSuggestions(force = false) {
       label: session.label || '',
       favIconUrl: session.favIconUrl || '',
     })),
+    ...(sources.closed || []).map(item => ({ type: 'closed', url: item.url, title: item.title || item.url, favIconUrl: item.favIconUrl || '' })),
     ...history.map(item => ({ type: 'history', url: item.url, title: item.title || item.url, favIconUrl: '', visitCount: item.visitCount, lastVisitTime: item.lastVisitTime })),
   ];
 
@@ -4343,6 +4537,7 @@ function setupSearchSuggestions() {
   });
 
   input.addEventListener('input', () => {
+    syncHeaderSearchChrome();
     // Only a non-empty query shows suggestions; clearing the field hides them.
     const query = input.value || '';
     if (!query) {
@@ -4355,6 +4550,7 @@ function setupSearchSuggestions() {
       void refreshSearchSuggestions(true);
     }, SEARCH_SUGGESTION_DEBOUNCE_MS);
   });
+  syncHeaderSearchChrome();
 
   input.addEventListener('keydown', (e) => {
     void handleSearchSuggestionKeydown(e);
@@ -4773,7 +4969,13 @@ function buildPageChipHtml(tab, group, urlCounts = {}, collapsed = false) {
   const count    = urlCounts[tab.url] || 1;
   const sortId = getPrimaryTabOrderToken(tab);
   const isSelected = selectedPageChipIds.has(String(sortId || ''));
-  const chipClass = `${count > 1 ? ' chip-has-dupes' : ''}${tab.discarded ? ' page-chip--discarded' : ''}${isSelected ? ' is-selected' : ''}${isPlaceholder ? ' page-chip--placeholder' : ''}${collapsed ? ' page-chip--collapsed' : ''}`;
+  const isActiveTab = Boolean(tab.active);
+  const isAudible = Boolean(tab.audible);
+  const isPinned = Boolean(tab.pinned);
+  const chipClass = `${count > 1 ? ' chip-has-dupes' : ''}${tab.discarded ? ' page-chip--discarded' : ''}${isActiveTab ? ' page-chip--active' : ''}${isSelected ? ' is-selected' : ''}${isPlaceholder ? ' page-chip--placeholder' : ''}${collapsed ? ' page-chip--collapsed' : ''}`;
+  const statusIndicators = !isPlaceholder && (isActiveTab || isAudible || isPinned)
+    ? `<span class="chip-status-dots">${isActiveTab ? `<span class="chip-status-dot is-active" title="${runtimeEscapeHtmlAttribute ? runtimeEscapeHtmlAttribute(runtimeT ? runtimeT('activeTabIndicatorLabel') : 'Current tab') : 'Current tab'}"></span>` : ''}${isAudible ? `<span class="chip-status-dot is-audible" title="${runtimeEscapeHtmlAttribute ? runtimeEscapeHtmlAttribute(runtimeT ? runtimeT('audibleIndicatorLabel') : 'Playing audio') : 'Playing audio'}"></span>` : ''}${isPinned ? `<span class="chip-status-dot is-pinned" title="${runtimeEscapeHtmlAttribute ? runtimeEscapeHtmlAttribute(runtimeT ? runtimeT('pinIndicatorLabel') : 'Pinned') : 'Pinned'}"></span>` : ''}</span>`
+    : '';
   const safeUrl   = runtimeEscapeHtmlAttribute ? runtimeEscapeHtmlAttribute(tab.url || '') : (tab.url || '').replace(/"/g, '&quot;');
   const safeTitle = runtimeEscapeHtmlAttribute ? runtimeEscapeHtmlAttribute(label) : label.replace(/"/g, '&quot;');
   const safeLabel = runtimeEscapeHtml ? runtimeEscapeHtml(label) : label;
@@ -4797,6 +4999,7 @@ function buildPageChipHtml(tab, group, urlCounts = {}, collapsed = false) {
       ${faviconUrl ? `<img class="chip-favicon" src="${faviconUrl}" alt="" data-fallback-src="${safeFallbackUrl}" data-fallback-srcset="${runtimeEscapeHtmlAttribute ? runtimeEscapeHtmlAttribute(JSON.stringify(iconData.sources.slice(2))) : JSON.stringify(iconData.sources.slice(2)).replace(/"/g, '&quot;')}">` : ''}
       <span class="chip-favicon chip-favicon-fallback"${faviconUrl ? ' style="display:none"' : ''}>${fallbackLabel}</span>
       <span class="chip-text">${safeLabel}</span>
+      ${statusIndicators}
       <div class="chip-actions">
         ${sleepControlEnabled && !tab.active && !tab.discarded && !isPlaceholder ? `<button class="chip-action chip-discard" data-action="discard-tab" data-tab-id="${tab.id}" aria-label="${runtimeT ? runtimeT('discardTab') : 'Sleep tab'}" data-tooltip="${runtimeT ? runtimeT('discardTab') : 'Sleep tab'}">
           ${ICONS.moon}
@@ -4924,6 +5127,7 @@ function renderDomainCard(group) {
                 </button>
               `}
             </span>
+            <span class="mission-tab-count" aria-hidden="true">${tabCount}</span>
             ${dupeBadge}
           </div>
           <div class="mission-actions">
@@ -4972,19 +5176,6 @@ function renderGroupNav(group) {
         : ''}
       <span class="group-nav-fallback"${iconData.src ? ' style="display:none"' : ''}>${iconData.fallbackLabel}</span>
     </button>`;
-}
-
-function renderWorkspacePageSwitch(currentPage = 'home') {
-  const homeActive = currentPage !== 'saved-tabs';
-  const savedActive = currentPage === 'saved-tabs';
-  const homeLabel = runtimeT ? runtimeT('workspacePageHome') : 'Home';
-  const savedLabel = runtimeT ? runtimeT('workspacePageSavedTabs') : 'Saved tabs';
-
-  return `
-    <nav class="workspace-page-switch" id="workspacePageSwitch" aria-label="Workspace pages">
-      <button class="workspace-page-switch-btn${homeActive ? ' is-active' : ''}" type="button" data-action="switch-workspace-page" data-page="home" aria-pressed="${homeActive ? 'true' : 'false'}" aria-controls="homePage">${homeLabel}</button>
-      <button class="workspace-page-switch-btn${savedActive ? ' is-active' : ''}" type="button" data-action="switch-workspace-page" data-page="saved-tabs" aria-pressed="${savedActive ? 'true' : 'false'}" aria-controls="savedTabsPage">${savedLabel}</button>
-    </nav>`;
 }
 
 function renderWorkspaceThemeTools() {
@@ -5193,6 +5384,10 @@ function renderWorkspaceThemeTools() {
                 <button class="theme-mode-option ${(typeof themePreferences !== 'undefined' && themePreferences.quickShortcutCols === '5') ? 'is-active' : ''}" type="button" data-action="select-quick-shortcut-cols" data-cols="5" aria-pressed="${(typeof themePreferences !== 'undefined' && themePreferences.quickShortcutCols === '5') ? 'true' : 'false'}">${runtimeT ? runtimeT('quickShortcutCols5') : '5 columns'}</button>
               </div>
             </div>
+            <p class="theme-menu-hint">${runtimeT ? runtimeT('quickShortcutEmptyHint') : 'With no quick links, the rail shows recent visits.'}</p>
+            <div class="theme-menu-actions">
+              <button class="theme-menu-action is-secondary" type="button" data-action="add-quick-shortcut">${runtimeT ? runtimeT('addQuickTab') : 'Add quick link'}</button>
+            </div>
           </div>
         </div>
         <div class="theme-menu-panel" id="themeMenuFeaturesPanel" role="tabpanel" aria-labelledby="themeMenuFeaturesTab" data-theme-menu-panel="features" hidden>
@@ -5206,6 +5401,18 @@ function renderWorkspaceThemeTools() {
             <label class="theme-menu-toggle-label theme-menu-toggle-button-row">
               <button class="theme-toggle-switch ${(typeof themePreferences !== 'undefined' && themePreferences.hitokotoEnabled !== false) ? 'is-active' : ''}" type="button" data-action="toggle-hitokoto" aria-pressed="${(typeof themePreferences !== 'undefined' && themePreferences.hitokotoEnabled !== false) ? 'true' : 'false'}" aria-label="${runtimeT ? runtimeT('hitokotoLabel') : 'Hitokoto'}"></button>
               <span class="theme-menu-label theme-menu-toggle-text">${runtimeT ? runtimeT('hitokotoLabel') : 'Hitokoto'}</span>
+            </label>
+          </div>
+          <div class="theme-menu-section">
+            <label class="theme-menu-toggle-label theme-menu-toggle-button-row">
+              <button class="theme-toggle-switch ${(typeof themePreferences !== 'undefined' && themePreferences.recentVisitsEnabled !== false) ? 'is-active' : ''}" type="button" data-action="toggle-recent-visits" aria-pressed="${(typeof themePreferences !== 'undefined' && themePreferences.recentVisitsEnabled !== false) ? 'true' : 'false'}" aria-label="${runtimeT ? runtimeT('showRecentVisitsLabel') : 'Show recent visits'}"></button>
+              <span class="theme-menu-label theme-menu-toggle-text">${runtimeT ? runtimeT('showRecentVisitsLabel') : 'Show recent visits'}</span>
+            </label>
+          </div>
+          <div class="theme-menu-section">
+            <label class="theme-menu-toggle-label theme-menu-toggle-button-row">
+              <button class="theme-toggle-switch ${(typeof themePreferences !== 'undefined' && themePreferences.bookmarksEnabled !== false) ? 'is-active' : ''}" type="button" data-action="toggle-bookmarks" aria-pressed="${(typeof themePreferences !== 'undefined' && themePreferences.bookmarksEnabled !== false) ? 'true' : 'false'}" aria-label="${runtimeT ? runtimeT('showBookmarksLabel') : 'Show bookmarks'}"></button>
+              <span class="theme-menu-label theme-menu-toggle-text">${runtimeT ? runtimeT('showBookmarksLabel') : 'Show bookmarks'}</span>
             </label>
           </div>
           <div class="theme-menu-section">
@@ -5349,7 +5556,6 @@ function renderGroupNavArea(groups) {
       ${groups.map(group => renderGroupNav(group)).join('')}
     </div>
     ${renderTabOutDupeBanner(dupeExtras)}
-    ${renderWorkspacePageSwitch('home')}
     ${renderWorkspaceThemeTools()}`;
 }
 
@@ -5363,10 +5569,113 @@ function getWorkspaceTopNavHost() {
   return document.getElementById('workspaceTopNav');
 }
 
+let lastWorkspaceTopNavMarkup = '';
+let navAnimationSuppressedUntil = 0;
+let lastRenderedNavScope = '';
+let pendingScopeNavTransition = false;
+
+function suppressNavAnimations(durationMs = 450) {
+  navAnimationSuppressedUntil = Date.now() + Math.max(0, Number(durationMs) || 0);
+}
+
+function isRectVisibleInsideNavList(rect, listRect) {
+  if (!rect || !listRect) return true;
+  return rect.right > listRect.left + 1 && rect.left < listRect.right - 1;
+}
+
 function syncWorkspaceTopNavMarkup(markup = '', visible = true) {
   const navHost = getWorkspaceTopNavHost();
   if (!navHost) return;
-  navHost.innerHTML = markup;
+
+  const previousListEl = navHost.querySelector('.group-nav-list');
+  const previousKind = previousListEl?.dataset.navKind || '';
+  const previousScrollLeft = previousListEl?.scrollLeft || 0;
+  const previousListRect = previousListEl ? previousListEl.getBoundingClientRect() : null;
+  const previousButtons = new Map();
+  navHost.querySelectorAll('.group-nav-button').forEach(button => {
+    previousButtons.set(button.dataset.groupId || '', {
+      node: button,
+      rect: button.getBoundingClientRect(),
+    });
+  });
+
+  const wasRevealing = navHost.querySelector('.group-nav-button.is-appearing') !== null;
+  const changed = markup !== lastWorkspaceTopNavMarkup;
+  lastWorkspaceTopNavMarkup = markup;
+
+  if (changed) {
+    navHost.innerHTML = markup;
+    const nextListEl = navHost.querySelector('.group-nav-list');
+    const nextKind = nextListEl?.dataset.navKind || '';
+    const isScopeTransition = nextKind === 'open-tabs' && (
+      pendingScopeNavTransition ||
+      (lastRenderedNavScope !== '' && lastRenderedNavScope !== openTabsScope)
+    );
+    if (nextKind === 'open-tabs') {
+      pendingScopeNavTransition = false;
+      lastRenderedNavScope = openTabsScope;
+    }
+
+    if (nextListEl && !isScopeTransition && previousKind === nextKind) {
+      nextListEl.scrollLeft = previousScrollLeft;
+    }
+
+    const animationsAllowed = Date.now() >= navAnimationSuppressedUntil;
+    // Refresh entry, scope switches and page-kind swaps all use the same bloom
+    // wave; only same-kind incremental changes get FLIP. This keeps the very
+    // first paint indistinguishable from later switches. A rebuild that lands
+    // while the wave is still running replays the same bloom instead of
+    // snapping the new circles in opaque.
+    const isBulkReveal = previousKind === ''
+      || previousKind !== nextKind
+      || isScopeTransition
+      || wasRevealing;
+
+    if (isBulkReveal && animationsAllowed) {
+      // Swap the full icon set as one bloom wave — never FLIP surviving
+      // circles across unrelated positions or spawn flying exit clones.
+      let enterIndex = 0;
+      const nextListRect = nextListEl ? nextListEl.getBoundingClientRect() : null;
+      navHost.querySelectorAll('.group-nav-button').forEach(button => {
+        const rect = nextListRect ? button.getBoundingClientRect() : null;
+        if (!nextListRect || isRectVisibleInsideNavList(rect, nextListRect)) {
+          animateNavButtonEnter(button, enterIndex++);
+        }
+      });
+    } else {
+      // Switching workspace pages swaps the whole strip (open tabs ↔ saved
+      // sessions). Animating that diff would flash every icon and leave flying
+      // clones behind, so only same-kind updates animate.
+      const animate = previousKind !== ''
+        && previousKind === nextKind
+        && animationsAllowed;
+
+      if (animate) {
+        const nextIds = new Set();
+        const nextListRect = nextListEl ? nextListEl.getBoundingClientRect() : null;
+        let enterIndex = 0;
+        navHost.querySelectorAll('.group-nav-button').forEach(button => {
+          const id = button.dataset.groupId || '';
+          nextIds.add(id);
+          const previous = previousButtons.get(id);
+          if (previous) {
+            if (isRectVisibleInsideNavList(previous.rect, previousListRect)
+              && isRectVisibleInsideNavList(button.getBoundingClientRect(), nextListRect)) {
+              animateNavButtonNode(button, previous.rect);
+            }
+          } else {
+            animateNavButtonEnter(button, enterIndex++);
+          }
+        });
+        previousButtons.forEach((previous, id) => {
+          if (!nextIds.has(id) && isRectVisibleInsideNavList(previous.rect, previousListRect)) {
+            animateNavButtonExit(previous.node, previous.rect);
+          }
+        });
+      }
+    }
+  }
+
   navHost.style.display = visible ? 'flex' : 'none';
   if (typeof renderThemeMenu === 'function') renderThemeMenu();
 }
@@ -5378,6 +5687,12 @@ function buildOpenTabsSectionActions() {
   // all. Duplicates are counted over getRealTabs() — the same restorable-tab
   // scope the cards show — so internal pages (chrome://, the dashboard's own
   // new-tab page) never inflate the count.
+  //
+  // In the all-windows scope the window-bound actions disappear: Chrome tab
+  // groups cannot span windows, "save session" only captures this window, and
+  // "close all tabs" would close every window at once. The remaining actions
+  // (dedup, sleep) squeeze to the left of the relocated scope label.
+  const hideWindowOnlyActions = openTabsScope === 'all';
   const counts = {};
   for (const tab of getRealTabs()) {
     if (!tab?.url) continue;
@@ -5396,24 +5711,110 @@ function buildOpenTabsSectionActions() {
     ${dupeUrls.length > 0 ? `<button class="section-icon-action" type="button" data-action="dedup-keep-one" data-dupe-urls="${dupeUrlsEncoded}" aria-label="${dedupLabel}" data-tooltip="${dedupLabel}">
       ${ICONS.closeDuplicates}
     </button>` : ''}
-    <button class="section-icon-action" type="button" data-action="group-card-tabs" data-scope="all" aria-label="${runtimeT ? runtimeT('groupCardTabsLabel') : 'Merge into Chrome group'}" data-tooltip="${runtimeT ? runtimeT('groupCardTabsLabel') : 'Merge into Chrome group'}">
+    ${hideWindowOnlyActions ? '' : `<button class="section-icon-action" type="button" data-action="group-card-tabs" data-scope="all" aria-label="${runtimeT ? runtimeT('groupCardTabsLabel') : 'Merge into Chrome group'}" data-tooltip="${runtimeT ? runtimeT('groupCardTabsLabel') : 'Merge into Chrome group'}">
       ${ICONS.mergeGroup}
-    </button>
+    </button>`}
     ${sleepControlEnabled ? `<button class="section-icon-action" type="button" data-action="sleep-all-open-tabs" aria-label="${runtimeT ? runtimeT('sleepAllOpenTabsButton') : 'Sleep all tabs'}" data-tooltip="${runtimeT ? runtimeT('sleepAllOpenTabsButton') : 'Sleep all tabs'}">${ICONS.moon}</button>` : ''}
-    <button class="section-icon-action" type="button" data-action="save-current-window-session" aria-label="${runtimeT ? runtimeT('saveSessionButton') : 'Save session'}" data-tooltip="${runtimeT ? runtimeT('saveSessionButton') : 'Save session'}">${ICONS.archive}</button>
-    <button class="section-icon-action section-icon-action-close" type="button" data-action="close-all-open-tabs" aria-label="${runtimeT ? runtimeT('closeAllTabsButton') : 'Close all tabs'}" data-tooltip="${runtimeT ? runtimeT('closeAllTabsButton') : 'Close all tabs'}">${ICONS.close}</button>`;
+    ${hideWindowOnlyActions ? '' : `<button class="section-icon-action" type="button" data-action="save-current-window-session" aria-label="${runtimeT ? runtimeT('saveSessionButton') : 'Save session'}" data-tooltip="${runtimeT ? runtimeT('saveSessionButton') : 'Save session'}">${ICONS.archive}</button>
+    <button class="section-icon-action section-icon-action-close" type="button" data-action="close-all-open-tabs" aria-label="${runtimeT ? runtimeT('closeAllTabsButton') : 'Close all tabs'}" data-tooltip="${runtimeT ? runtimeT('closeAllTabsButton') : 'Close all tabs'}">${ICONS.close}</button>`}`;
+}
+
+function getOpenTabsScopeLabel() {
+  if (openTabsScope === 'all') return runtimeT ? runtimeT('openTabsScopeAll') : 'All tabs';
+  return runtimeT ? runtimeT('openTabsSectionTitle') : 'Current window tabs';
+}
+
+function syncOpenTabsScopeUi() {
+  const section = document.getElementById('openTabsSection');
+  const toggle = document.getElementById('openTabsScopeToggle');
+  const title = document.getElementById('openTabsSectionTitle');
+  const isAll = openTabsScope === 'all';
+
+  if (section) section.classList.toggle('is-all-scope', isAll);
+  if (title) title.textContent = getOpenTabsScopeLabel();
+  if (toggle) {
+    const label = isAll
+      ? (runtimeT ? runtimeT('openTabsSwitchToWindowTooltip') : 'Show only this window')
+      : (runtimeT ? runtimeT('openTabsSwitchToAllTooltip') : 'Show tabs from all windows');
+    toggle.setAttribute('aria-pressed', String(isAll));
+    toggle.setAttribute('aria-label', label);
+    toggle.title = label;
+  }
+}
+
+/**
+ * toggleOpenTabsScope()
+ *
+ * Swaps between this window's tabs and every window's tabs. The header label
+ * relocates (CSS `order`) and a FLIP transform makes the jump read as a slide;
+ * reduced-motion users get the state change without the movement.
+ */
+async function toggleOpenTabsScope() {
+  const toggle = document.getElementById('openTabsScopeToggle');
+  const actions = document.getElementById('openTabsSectionCount');
+  const prefersReducedMotion = window.matchMedia
+    ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    : false;
+  const rectOf = (el) => (el ? el.getBoundingClientRect() : null);
+  const beforeToggle = rectOf(toggle);
+  const beforeActions = rectOf(actions);
+
+  const nextScope = openTabsScope === 'all' ? 'window' : 'all';
+  openTabsScope = nextScope;
+  pendingScopeNavTransition = true;
+  lastOpenTabsCardOrder = [];
+  lastOpenTabsCardSignatures = new Map();
+  syncOpenTabsScopeUi();
+  // Swap the action set in the same frame so the flip measures final widths.
+  const actionsEl = document.getElementById('openTabsSectionCount');
+  if (actionsEl) actionsEl.innerHTML = buildOpenTabsSectionActions();
+
+  // Move the header immediately; the slower tab re-query and card rebuild run
+  // after the flip has started so the interaction never waits on them.
+  if (!prefersReducedMotion) {
+    playScopeFlip(toggle, beforeToggle, rectOf(toggle));
+    playScopeFlip(actions, beforeActions, rectOf(actions));
+  }
+
+  await saveOpenTabsScope(nextScope);
+  await fetchOpenTabs();
+  await renderDashboard();
+}
+
+function playScopeFlip(el, before, after) {
+  if (!el || !before || !after) return;
+  const deltaX = before.left - after.left;
+  const deltaY = before.top - after.top;
+  if (!deltaX && !deltaY) return;
+
+  // Same distance-aware duration and curve the group-nav icons use.
+  const travel = Math.hypot(deltaX, deltaY);
+  const duration = prefersReducedMotion()
+    ? 0
+    : Math.min(320, Math.max(190, Math.round(172 + travel * 0.28)));
+
+  el.style.transition = 'none';
+  el.style.transform = `translate3d(${deltaX}px, ${deltaY}px, 0)`;
+  requestAnimationFrame(() => {
+    el.style.transition = duration
+      ? `transform ${duration}ms cubic-bezier(0.22, 1, 0.36, 1)`
+      : 'none';
+    el.style.transform = '';
+    el.addEventListener('transitionend', () => {
+      el.style.transition = '';
+    }, { once: true });
+  });
 }
 
 function renderOpenTabsSummary(realTabs = getRealTabs()) {
   const openTabsSection      = document.getElementById('openTabsSection');
   const openTabsSectionCount = document.getElementById('openTabsSectionCount');
-  const openTabsSectionTitle = document.getElementById('openTabsSectionTitle');
   const openTabsMissionsEl   = document.getElementById('openTabsMissions');
 
   if (!openTabsSection) return;
+  syncOpenTabsScopeUi();
 
   if (domainGroups.length > 0) {
-    if (openTabsSectionTitle) openTabsSectionTitle.textContent = runtimeT ? runtimeT('openTabsSectionTitle') : 'Open tabs';
     if (openTabsSectionCount) {
       openTabsSectionCount.innerHTML = buildOpenTabsSectionActions();
     }
@@ -5432,6 +5833,22 @@ function renderOpenTabsSummary(realTabs = getRealTabs()) {
   openTabsSection.style.display = 'block';
   if (openTabsMissionsEl) openTabsMissionsEl.innerHTML = renderMissionsEmptyState();
   if (openTabsSectionCount) openTabsSectionCount.textContent = runtimeT ? runtimeT('emptyTabsCount') : '0 domains';
+}
+
+function replaceElementPayload(node, fresh) {
+  if (!node || !fresh) return;
+  // Update an existing node in place instead of swapping it out: replacing the
+  // element cancels CSS animations that are still running (the entrance wave,
+  // for one), which made live updates pop mid-animation.
+  const freshAttributes = new Set();
+  for (const { name, value } of [...fresh.attributes]) {
+    freshAttributes.add(name);
+    node.setAttribute(name, value);
+  }
+  for (const { name } of [...node.attributes]) {
+    if (!freshAttributes.has(name)) node.removeAttribute(name);
+  }
+  node.innerHTML = fresh.innerHTML;
 }
 
 function patchOpenTabsDomFromGroups(realTabs = getRealTabs(), changedGroupKeys = []) {
@@ -5469,26 +5886,27 @@ function patchOpenTabsDomFromGroups(realTabs = getRealTabs(), changedGroupKeys =
     const key = String(group.domain);
     const currentCard = existingCards.get(key) || null;
     let nextCardNode = currentCard;
-    if (!currentCard || changedKeys.has(key)) {
+    if (!currentCard) {
       nextCardNode = buildElementFromHtml(renderDomainCard(group));
-      if (currentCard && nextCardNode) {
-        currentCard.replaceWith(nextCardNode);
-      }
+    } else if (changedKeys.has(key)) {
+      replaceElementPayload(currentCard, buildElementFromHtml(renderDomainCard(group)));
     }
     if (nextCardNode) missionsEl.appendChild(nextCardNode);
 
     const currentButton = existingButtons.get(key) || null;
     let nextButtonNode = currentButton;
-    if (!currentButton || changedKeys.has(key)) {
+    if (!currentButton) {
       nextButtonNode = buildElementFromHtml(renderGroupNav(group));
-      if (currentButton && nextButtonNode) {
-        currentButton.replaceWith(nextButtonNode);
-      }
+    } else if (changedKeys.has(key)) {
+      replaceElementPayload(currentButton, buildElementFromHtml(renderGroupNav(group)));
     }
     if (nextButtonNode) navListEl.appendChild(nextButtonNode);
   }
 
   animateNavButtons(navListEl, previousNavRects);
+  // The icons were updated in place above, so the strip already matches this
+  // markup; remember it or the summary re-render would swap every button.
+  lastWorkspaceTopNavMarkup = renderGroupNavArea(domainGroups);
   renderOpenTabsSummary(realTabs);
 }
 
@@ -5528,12 +5946,19 @@ async function buildDomainGroups(realTabs = getRealTabs()) {
   // User-created Chrome tab groups render as first-class cards regardless of
   // the sync toggle (the toggle only controls pushing domain mirror groups).
   // Their tabs never fall into domain/landing grouping.
+  // In the all-windows scope the dashboard lists every window's groups; ask
+  // for an unfiltered query (NaN makes queryUserChromeGroups skip the window
+  // filter) so native group cards from other windows still render.
   let userChromeGroups = [];
   if (typeof queryUserChromeGroups === 'function') {
     try {
-      const windowId = await getDashboardWindowIdForOpenTabs();
-      if (windowId != null) {
-        userChromeGroups = await queryUserChromeGroups(windowId);
+      const windowId = openTabsScope === 'all'
+        ? NaN
+        : await getDashboardWindowIdForOpenTabs();
+      if (openTabsScope === 'all' || windowId != null) {
+        userChromeGroups = await queryUserChromeGroups(
+          Number.isFinite(Number(windowId)) ? Number(windowId) : NaN
+        );
       } else {
         console.warn('[tab-harbor] buildDomainGroups: no dashboard window id — skipping Chrome group cards');
       }
@@ -5715,21 +6140,116 @@ async function buildDomainGroups(realTabs = getRealTabs()) {
   return domainGroups;
 }
 
+let lastOpenTabsCardSignatures = new Map();
+let lastOpenTabsCardOrder = [];
+let lastOpenTabsSectionActionsHtml = '';
+let renderDashboardInFlightPromise = null;
+let renderDashboardRerunRequested = false;
+
+function getDomainGroupRenderSignature(group) {
+  const orderedTabs = getOrderedUniqueTabsForGroup(group);
+  const groupKey = String(group?.domain || '');
+  const expanded = expandedPageChipGroupKeys.has(groupKey) ? '1' : '0';
+  const localeTag = globalThis.TabHarborI18n?.locale || 'en';
+  const tabsSig = orderedTabs.map(tab => {
+    const id = tab?.id ?? '';
+    const url = tab?.url || '';
+    const title = tab?.title || '';
+    const discarded = tab?.discarded ? '1' : '0';
+    const active = tab?.active ? '1' : '0';
+    const audible = tab?.audible ? '1' : '0';
+    const pinned = tab?.pinned ? '1' : '0';
+    const fav = tab?.favIconUrl || '';
+    return `${id}~${url}~${title}~${discarded}${active}${audible}${pinned}~${fav}`;
+  }).join('|');
+  return [
+    groupKey,
+    getGroupDisplayLabel(group),
+    group?.isChromeGroup ? `cg:${group.chromeGroupId}:${group.chromeGroupColor}:${group.chromeGroupCollapsed ? 1 : 0}` : '',
+    sleepControlEnabled ? 's1' : 's0',
+    expanded,
+    localeTag,
+    tabsSig,
+  ].join('::');
+}
+
 function renderOpenTabsArea(realTabs = getRealTabs()) {
   const openTabsSection      = document.getElementById('openTabsSection');
   const openTabsMissionsEl   = document.getElementById('openTabsMissions');
   const openTabsSectionCount = document.getElementById('openTabsSectionCount');
-  const openTabsSectionTitle = document.getElementById('openTabsSectionTitle');
 
   if (domainGroups.length > 0 && openTabsSection) {
-    if (openTabsSectionTitle) openTabsSectionTitle.textContent = runtimeT ? runtimeT('openTabsSectionTitle') : 'Open tabs';
-    if (openTabsSectionCount) {
-      openTabsSectionCount.innerHTML = buildOpenTabsSectionActions();
+    syncOpenTabsScopeUi();
+    const actionsHtml = buildOpenTabsSectionActions();
+    if (openTabsSectionCount && actionsHtml !== lastOpenTabsSectionActionsHtml) {
+      lastOpenTabsSectionActionsHtml = actionsHtml;
+      openTabsSectionCount.innerHTML = actionsHtml;
     }
-    if (openTabsMissionsEl) openTabsMissionsEl.innerHTML = `${renderTabSessionPicker()}${domainGroups.map(g => renderDomainCard(g)).join('')}`;
-    syncWorkspaceTopNavMarkup(renderGroupNavArea(domainGroups), true);
-    openTabsSection.style.display = 'block';
+
+    const canIncrementalPatch = Boolean(
+      openTabsMissionsEl &&
+      !tabSessionPickerState.open &&
+      !groupRenameEditorState &&
+      lastOpenTabsCardOrder.length > 0 &&
+      !openTabsMissionsEl.querySelector('#tabSessionPicker') &&
+      !openTabsMissionsEl.querySelector('.missions-empty-state') &&
+      openTabsMissionsEl.querySelectorAll('.mission-card').length === lastOpenTabsCardOrder.length
+    );
+
+    if (canIncrementalPatch) {
+      const nextSignatures = new Map();
+      const nextOrder = [];
+      const changedKeys = [];
+      for (const group of domainGroups) {
+        const key = String(group.domain);
+        const sig = getDomainGroupRenderSignature(group);
+        nextOrder.push(key);
+        nextSignatures.set(key, sig);
+        if (lastOpenTabsCardSignatures.get(key) !== sig) {
+          changedKeys.push(key);
+        }
+      }
+      const sameOrder = nextOrder.length === lastOpenTabsCardOrder.length
+        && nextOrder.every((key, idx) => key === lastOpenTabsCardOrder[idx]);
+
+      if (changedKeys.length === 0 && sameOrder) {
+        lastOpenTabsCardSignatures = nextSignatures;
+        lastOpenTabsCardOrder = nextOrder;
+        syncWorkspaceTopNavMarkup(renderGroupNavArea(domainGroups), true);
+        openTabsSection.style.display = 'block';
+      } else {
+        const navHost = getWorkspaceTopNavHost();
+        const navListEl = navHost?.querySelector('.group-nav-list[data-nav-kind="open-tabs"]');
+        if (navListEl && changedKeys.length < nextOrder.length) {
+          lastOpenTabsCardSignatures = nextSignatures;
+          lastOpenTabsCardOrder = nextOrder;
+          patchOpenTabsDomFromGroups(realTabs, changedKeys);
+          updateOpenTabsStat(realTabs);
+          for (const key of expandedPageChipGroupKeys) {
+            if (!domainGroups.some(group => String(group.domain) === key)) expandedPageChipGroupKeys.delete(key);
+          }
+          refreshPageChipSelectionClasses();
+          return;
+        }
+      }
+    }
+
+    if (!canIncrementalPatch || !lastOpenTabsCardOrder.length || openTabsMissionsEl?.querySelectorAll('.mission-card').length !== domainGroups.length) {
+      lastOpenTabsCardSignatures = new Map();
+      lastOpenTabsCardOrder = [];
+      for (const group of domainGroups) {
+        const key = String(group.domain);
+        lastOpenTabsCardOrder.push(key);
+        lastOpenTabsCardSignatures.set(key, getDomainGroupRenderSignature(group));
+      }
+      if (openTabsMissionsEl) openTabsMissionsEl.innerHTML = `${renderTabSessionPicker()}${domainGroups.map(g => renderDomainCard(g)).join('')}`;
+      syncWorkspaceTopNavMarkup(renderGroupNavArea(domainGroups), true);
+      openTabsSection.style.display = 'block';
+    }
   } else if (openTabsSection) {
+    lastOpenTabsCardSignatures = new Map();
+    lastOpenTabsCardOrder = [];
+    lastOpenTabsSectionActionsHtml = '';
     syncWorkspaceTopNavMarkup(renderGroupNavArea([]), true);
     openTabsSection.style.display = 'block';
     if (openTabsMissionsEl) openTabsMissionsEl.innerHTML = renderMissionsEmptyState();
@@ -5751,12 +6271,11 @@ function renderOpenTabsArea(realTabs = getRealTabs()) {
     });
   }
 
-  // Re-apply the selection highlight and prune ids whose rows are gone; this
-  // also keeps the batch action bar in sync after any re-render. Expanded
-  // overflow state for cards that no longer exist is dropped.
   for (const key of expandedPageChipGroupKeys) {
     if (!domainGroups.some(group => String(group.domain) === key)) expandedPageChipGroupKeys.delete(key);
   }
+  // Re-apply the selection highlight and prune ids whose rows are gone; this
+  // also re-syncs the batch bar so the header title stays consistent.
   refreshPageChipSelectionClasses();
 }
 
@@ -5805,41 +6324,62 @@ async function renderStaticDashboard() {
   const hitokotoTextEl = document.getElementById('hitokotoText');
   const hitokotoFromEl = document.getElementById('hitokotoFrom');
   if (hitokotoEnabled && hitokotoEl && hitokotoTextEl && hitokotoFromEl) {
-    const hasCachedHitokoto = renderCachedHitokoto(hitokotoTextEl, hitokotoFromEl);
-    hitokotoEl.style.display = hasCachedHitokoto ? '' : 'none';
+    // Keep the line reserved even before the first quote arrives; showing it
+    // later must not push the search field down.
+    renderCachedHitokoto(hitokotoTextEl, hitokotoFromEl);
+    hitokotoEl.style.display = '';
     void warmHitokotoCacheInBackground();
   } else if (hitokotoEl) {
     hitokotoEl.style.display = 'none';
   }
 
   renderThemeMenu();
-  await renderQuickShortcuts();
 
-  // --- Fetch tabs ---
-  await fetchOpenTabs();
+  // --- Fetch tabs & metadata in parallel ---
+  await Promise.all([
+    renderQuickShortcuts(),
+    fetchOpenTabs(),
+    loadGroupOrder(),
+    loadGroupLabelOverrides(),
+  ]);
   const realTabs = getRealTabs();
   await loadSessionGroups(getOpenTabIdsForSessionPruning());
-  await loadGroupOrder();
-  await loadGroupLabelOverrides();
   await buildDomainGroups(realTabs);
   renderOpenTabsArea(realTabs);
 
-  // --- Render the todos drawer (deferred column) ---
-  await renderDeferredColumn();
+  // --- Render the desk & recently-closed drawers ---
+  await Promise.all([
+    renderDeferredColumn(),
+    typeof renderLeftRecentlyClosedColumn === 'function' ? renderLeftRecentlyClosedColumn() : Promise.resolve(),
+  ]);
   
   // Setup image error handlers for CSP compliance
   setupImageErrorHandlers();
-
-  if (document.body.classList.contains('showing-saved-tabs-page')) {
-    await globalThis.TabHarborSessionManager?.renderSavedTabsPage?.();
-  }
 }
 
 async function renderDashboard() {
-  await renderStaticDashboard();
-  if (chromeTabGroupsEnabled) {
-    await syncChromeTabGroupsWithoutImportEcho();
+  // Re-renders replace the row nodes, so an open preview would point at a
+  // detached chip; close it first.
+  hideTabPreview();
+  if (renderDashboardInFlightPromise) {
+    renderDashboardRerunRequested = true;
+    return renderDashboardInFlightPromise;
   }
+
+  const runPass = async () => {
+    do {
+      renderDashboardRerunRequested = false;
+      await renderStaticDashboard();
+      if (chromeTabGroupsEnabled) {
+        await syncChromeTabGroupsWithoutImportEcho();
+      }
+    } while (renderDashboardRerunRequested);
+  };
+
+  renderDashboardInFlightPromise = runPass().finally(() => {
+    renderDashboardInFlightPromise = null;
+  });
+  return renderDashboardInFlightPromise;
 }
 
 async function resolveCurrentDashboardTab() {
@@ -5888,6 +6428,1129 @@ function updateBackToTopVisibility() {
 
 
 /* ----------------------------------------------------------------
+   TAB HOVER PREVIEW — right-rail information card
+
+   Hovering a page row fills the otherwise empty right rail with what the
+   browser exposes about that tab (title, URL, window, strip position, status,
+   pin/sleep/mute/audio state, last access, native Chrome group) plus what this
+   dashboard knows (card group, duplicate count). There is no thumbnail API
+   for background tabs, and this card deliberately adds no permissions.
+   ---------------------------------------------------------------- */
+
+const TAB_PREVIEW_DELAY_MS = 120;
+const TAB_PREVIEW_WINDOW_CACHE_MS = 2000;
+let tabPreviewTimer = 0;
+let tabPreviewTabId = null;
+let tabPreviewChipEl = null;
+let tabPreviewWindowCache = { at: 0, ordinals: new Map() };
+const tabPreviewChromeGroupCache = new Map();
+
+function getTabPreviewCard() {
+  return document.getElementById('tabPreviewCard');
+}
+
+function hideTabPreview() {
+  clearTimeout(tabPreviewTimer);
+  tabPreviewTimer = 0;
+  tabPreviewTabId = null;
+  tabPreviewChipEl = null;
+  const card = getTabPreviewCard();
+  if (!card) return;
+  card.classList.remove('is-visible');
+  card.setAttribute('aria-hidden', 'true');
+}
+
+async function getTabPreviewWindowOrdinals() {
+  const now = Date.now();
+  if (!tabPreviewWindowCache.ordinals.size || now - tabPreviewWindowCache.at > TAB_PREVIEW_WINDOW_CACHE_MS) {
+    const ordinals = new Map();
+    try {
+      const windows = await chrome.windows.getAll();
+      windows.forEach((win, index) => ordinals.set(Number(win.id), index + 1));
+    } catch { /* window numbering is optional detail */ }
+    tabPreviewWindowCache = { at: now, ordinals };
+  }
+  return tabPreviewWindowCache.ordinals;
+}
+
+async function getTabPreviewChromeGroup(groupId) {
+  if (!Number.isInteger(groupId) || groupId < 0 || typeof chrome.tabGroups?.get !== 'function') return null;
+  if (tabPreviewChromeGroupCache.has(groupId)) return tabPreviewChromeGroupCache.get(groupId);
+  try {
+    const group = await chrome.tabGroups.get(groupId);
+    tabPreviewChromeGroupCache.set(groupId, group);
+    return group;
+  } catch {
+    return null;
+  }
+}
+
+function formatTabPreviewTime(timestamp) {
+  if (!timestamp) return '';
+  const minutes = Math.floor((Date.now() - timestamp) / 60000);
+  if (minutes < 1) return runtimeT ? runtimeT('timeJustNow') : 'just now';
+  if (minutes < 60) return runtimeT ? runtimeT('timeMinAgo', { count: minutes }) : `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) {
+    if (hours === 1) return runtimeT ? runtimeT('timeHourAgo') : '1 hr ago';
+    return runtimeT ? runtimeT('timeHoursAgo', { count: hours }) : `${hours} hrs ago`;
+  }
+  const days = Math.floor(hours / 24);
+  if (days === 1) return runtimeT ? runtimeT('timeYesterday') : 'yesterday';
+  return runtimeT ? runtimeT('timeDaysAgo', { count: days }) : `${days} days ago`;
+}
+
+const TAB_PREVIEW_INFO_TTL_MS = 15000;
+const tabPreviewInfoCache = new Map();
+
+async function getTabPreviewInfo(url) {
+  const now = Date.now();
+  const cached = tabPreviewInfoCache.get(url);
+  if (cached && now - cached.at < TAB_PREVIEW_INFO_TTL_MS) return cached;
+
+  const [bookmark, history, readingList, sessionCount] = await Promise.all([
+    getTabPreviewBookmarkInfo(url),
+    getTabPreviewHistoryInfo(url),
+    getTabPreviewReadingListInfo(url),
+    getTabPreviewSavedSessionCount(url),
+  ]);
+  const info = { at: now, bookmark, history, readingList, sessionCount };
+  if (tabPreviewInfoCache.size > 60) tabPreviewInfoCache.clear();
+  tabPreviewInfoCache.set(url, info);
+  return info;
+}
+
+async function getTabPreviewBookmarkInfo(url) {
+  if (!url || typeof chrome.bookmarks?.search !== 'function') return null;
+  try {
+    const matches = await chrome.bookmarks.search({ url });
+    const node = (matches || []).find(item => item && item.url === url) || matches?.[0];
+    if (!node) return null;
+    const parts = [];
+    let parentId = node.parentId;
+    for (let depth = 0; depth < 4 && parentId; depth += 1) {
+      const [parent] = await chrome.bookmarks.get(parentId);
+      if (!parent) break;
+      if (parent.title) parts.unshift(parent.title);
+      parentId = parent.parentId;
+    }
+    return { title: node.title || '', path: parts.join(' / ') };
+  } catch {
+    return null;
+  }
+}
+
+async function getTabPreviewHistoryInfo(url) {
+  if (!url || typeof chrome.history?.getVisits !== 'function') return null;
+  try {
+    const visits = await chrome.history.getVisits({ url });
+    if (!visits?.length) return null;
+    let last = 0;
+    for (const visit of visits) {
+      if (Number(visit.visitTime) > last) last = Number(visit.visitTime);
+    }
+    return { count: visits.length, last };
+  } catch {
+    return null;
+  }
+}
+
+async function getTabPreviewReadingListInfo(url) {
+  if (!url || typeof chrome.readingList?.query !== 'function') return null;
+  try {
+    const entries = await chrome.readingList.query({ url });
+    return Array.isArray(entries) && entries.length ? entries[0] : null;
+  } catch {
+    return null;
+  }
+}
+
+async function getTabPreviewSavedSessionCount(url) {
+  if (!url || typeof runtimeGetSavedTabSessions !== 'function') return 0;
+  try {
+    const sessions = await runtimeGetSavedTabSessions();
+    if (!Array.isArray(sessions)) return 0;
+    return sessions.filter(session => (session.tabs || []).some(item => item && item.url === url)).length;
+  } catch {
+    return 0;
+  }
+}
+
+async function getTabPreviewOpener(tab) {
+  if (!tab?.openerTabId || typeof chrome.tabs?.get !== 'function') return null;
+  try {
+    const openerTab = await chrome.tabs.get(tab.openerTabId);
+    if (!openerTab) return null;
+    return { title: openerTab.title || '', url: openerTab.url || '' };
+  } catch {
+    return null;
+  }
+}
+
+function getTabPreviewSameSiteCount(url) {
+  let host = '';
+  try { host = new URL(url || '').hostname || ''; } catch { host = ''; }
+  if (!host) return 0;
+  const tabs = getRealTabs() || [];
+  if (getTabPreviewSameSiteCount.__tabsRef !== tabs) {
+    const counts = new Map();
+    for (const tab of tabs) {
+      if (!tab?.url) continue;
+      try {
+        const tabHost = new URL(tab.url).hostname || '';
+        if (tabHost) counts.set(tabHost, (counts.get(tabHost) || 0) + 1);
+      } catch { /* ignore invalid tab URLs */ }
+    }
+    getTabPreviewSameSiteCount.__tabsRef = tabs;
+    getTabPreviewSameSiteCount.__counts = counts;
+  }
+  return getTabPreviewSameSiteCount.__counts.get(host) || 0;
+}
+
+function tabPreviewT(key, params, fallback) {
+  if (runtimeT) {
+    const value = runtimeT(key, params);
+    if (value && value !== key) return value;
+  }
+  return fallback;
+}
+
+function buildTabPreviewHtml(tab, {
+  ordinal,
+  chromeGroup,
+  bookmark,
+  history,
+  readingList,
+  sameSiteCount = 0,
+  sessionCount = 0,
+  opener,
+} = {}) {
+  const escape = (value) => runtimeEscapeHtml ? runtimeEscapeHtml(String(value ?? '')) : String(value ?? '');
+  const escapeAttr = (value) => runtimeEscapeHtmlAttribute ? runtimeEscapeHtmlAttribute(String(value ?? '')) : String(value ?? '');
+
+  let host = '';
+  try { host = new URL(tab.url || '').hostname || ''; } catch { host = ''; }
+
+  const duplicateCount = (getRealTabs() || []).filter(t => t && t.url === tab.url).length;
+  const iconData = typeof runtimeGetIconSources === 'function'
+    ? runtimeGetIconSources(tab, 32)
+    : { sources: [], hostname: host };
+  const favicon = iconData.sources?.[0] || '';
+  const fallbackUrl = iconData.sources?.[1] || '';
+  const fallbackLabel = typeof runtimeGetFallbackLabel === 'function'
+    ? runtimeGetFallbackLabel(tab.title || host, iconData.hostname || host)
+    : (host || '?').slice(0, 1).toUpperCase();
+
+  const title = (tab.title || '').trim() || host || tabPreviewT('previewUntitled', null, 'Untitled page');
+
+  const badges = [];
+  if (tab.status === 'loading') badges.push(tabPreviewT('previewStatusLoading', null, 'Loading'));
+  if (tab.pinned) badges.push(tabPreviewT('previewPinned', null, 'Pinned'));
+  if (tab.discarded) badges.push(tabPreviewT('previewStatusDiscarded', null, 'Unloaded'));
+  if (tab.isSuspended) badges.push(tabPreviewT('previewStatusSuspended', null, 'Suspended'));
+  if (tab.muted) badges.push(tabPreviewT('previewMuted', null, 'Muted'));
+  if (tab.audible) badges.push(tabPreviewT('previewAudible', null, 'Playing audio'));
+  if (tab.incognito) badges.push(tabPreviewT('previewIncognito', null, 'Incognito'));
+  if (bookmark) badges.push(tabPreviewT('previewBadgeBookmarked', null, 'Bookmarked'));
+  if (readingList) badges.push(tabPreviewT('previewBadgeReadingList', null, 'Reading list'));
+
+  const statusParts = [
+    tab.active
+      ? tabPreviewT('previewStatusActive', null, 'Active')
+      : tabPreviewT('previewStatusBackground', null, 'Background'),
+  ];
+  if (tab.status === 'loading') statusParts.push(tabPreviewT('previewStatusLoading', null, 'Loading'));
+  if (tab.discarded) statusParts.push(tabPreviewT('previewStatusDiscarded', null, 'Unloaded'));
+
+  // Only information a person can act on: is it saved, how used is it, what is
+  // around it. Raw ids, strip position and viewport size were noise.
+  const rows = [];
+  if (tab.url) rows.push({ label: tabPreviewT('previewUrlLabel', null, 'URL'), value: tab.url, kind: 'url' });
+  if (bookmark) {
+    rows.push({
+      label: tabPreviewT('previewBookmarkLabel', null, 'Bookmark'),
+      value: bookmark.path || bookmark.title || '',
+    });
+  }
+  if (history && history.count > 0) {
+    rows.push({
+      label: tabPreviewT('previewHistoryLabel', null, 'Visited'),
+      value: tabPreviewT('previewHistoryValue', {
+        count: history.count,
+        time: formatTabPreviewTime(history.last),
+      }, `${history.count} times`),
+    });
+  }
+  if (sameSiteCount > 1) {
+    rows.push({
+      label: tabPreviewT('previewSameSiteLabel', null, 'This site'),
+      value: tabPreviewT('previewSameSiteValue', { count: sameSiteCount }, `${sameSiteCount} tabs open`),
+    });
+  }
+  if (sessionCount > 0) {
+    rows.push({
+      label: tabPreviewT('previewSessionLabel', null, 'Saved sessions'),
+      value: tabPreviewT('previewSessionValue', { count: sessionCount }, `${sessionCount} sessions`),
+    });
+  }
+  if (readingList) {
+    rows.push({
+      label: tabPreviewT('previewReadingListLabel', null, 'Reading list'),
+      value: tabPreviewT('previewReadingListValue', null, 'Saved'),
+    });
+  }
+  if (opener) {
+    rows.push({
+      label: tabPreviewT('previewOpenerLabel', null, 'Opened from'),
+      value: opener.title || opener.url || '',
+    });
+  }
+  if (ordinal) {
+    rows.push({ label: tabPreviewT('previewWindowLabel', null, 'Window'), value: tabPreviewT('previewWindowValue', { n: ordinal }, `Window ${ordinal}`) });
+  } else if (tab.windowId != null) {
+    rows.push({ label: tabPreviewT('previewWindowLabel', null, 'Window'), value: String(tab.windowId) });
+  }
+  if (chromeGroup) {
+    rows.push({
+      label: tabPreviewT('previewChromeGroupLabel', null, 'Chrome group'),
+      value: [chromeGroup.title, chromeGroup.color].filter(Boolean).join(' · '),
+    });
+  }
+  if (duplicateCount > 1) {
+    rows.push({ label: tabPreviewT('previewDuplicatesLabel', null, 'Same URL'), value: tabPreviewT('previewSameUrlValue', { count: duplicateCount }, `${duplicateCount} tabs`) });
+  }
+  rows.push({ label: tabPreviewT('previewStatusLabel', null, 'Status'), value: statusParts.join(' · ') });
+  const lastVisit = !history && formatTabPreviewTime(tab.lastAccessed);
+  if (lastVisit) rows.push({ label: tabPreviewT('previewLastAccessLabel', null, 'Last visited'), value: lastVisit });
+
+  return `
+    <div class="tab-preview-head">
+      ${favicon
+        ? `<img class="tab-preview-icon" src="${escapeAttr(favicon)}" alt="" data-fallback-src="${escapeAttr(fallbackUrl)}">`
+        : ''}
+      <span class="tab-preview-icon-fallback" aria-hidden="true"${favicon ? ' style="display:none"' : ''}>${escape(fallbackLabel)}</span>
+      <div class="tab-preview-heading">
+        <div class="tab-preview-title">${escape(title)}</div>
+        <div class="tab-preview-host">${escape(host || tabPreviewT('previewUntitled', null, 'Untitled page'))}</div>
+      </div>
+    </div>
+    ${badges.length
+      ? `<div class="tab-preview-badges">${badges
+          .map((badge, index) => `<span class="tab-preview-badge${index === 0 ? ' tab-preview-badge--accent' : ''}">${escape(badge)}</span>`)
+          .join('')}</div>`
+      : ''}
+    <div class="tab-preview-rows">
+      ${rows
+        .map(row => `<span class="tab-preview-row-label">${escape(row.label)}</span><span class="tab-preview-row-value${row.kind === 'url' ? ' tab-preview-row-value--url' : ''}">${escape(row.value)}</span>`)
+        .join('')}
+    </div>`;
+}
+
+function positionTabPreview(card, chip) {
+  const chipRect = chip.getBoundingClientRect();
+  const viewportWidth = window.innerWidth;
+  const header = document.querySelector('.dashboard-columns .page-header');
+  let left = 0;
+  let width = 0;
+
+  if (header) {
+    const rect = header.getBoundingClientRect();
+    // Only use the rail when it actually sits to the right of the rows and is
+    // wide enough to hold the card (single-column layouts fall back below).
+    if (rect.width >= 260 && rect.left > chipRect.right) {
+      width = Math.round(Math.min(Math.max(rect.width, 300), 380));
+      left = Math.round(rect.left);
+    }
+  }
+  if (!width) {
+    const space = viewportWidth - chipRect.right - 24;
+    if (space < 280) return false;
+    width = Math.min(360, space);
+    left = Math.round(chipRect.right + 12);
+  }
+
+  card.style.width = `${width}px`;
+  card.style.left = `${Math.max(12, Math.min(left, viewportWidth - width - 12))}px`;
+  const cardHeight = card.offsetHeight;
+  const maxTop = Math.max(12, window.innerHeight - cardHeight - 12);
+  card.style.top = `${Math.max(12, Math.min(Math.round(chipRect.top), maxTop))}px`;
+  return true;
+}
+
+function showTabPreview(tabId, chip) {
+  if (!chip || !chip.isConnected) return;
+  const tab = openTabs.find(t => Number(t.id) === Number(tabId));
+  const card = getTabPreviewCard();
+  if (!tab || !card || !tab.url) return;
+
+  tabPreviewTabId = tabId;
+  tabPreviewChipEl = chip;
+
+  const settle = (promise) => Promise.resolve(promise).then(
+    (value) => ({ ok: true, value }),
+    () => ({ ok: false, value: null })
+  );
+
+  Promise.all([
+    settle(getTabPreviewWindowOrdinals()),
+    settle(Number.isInteger(tab.groupId) && tab.groupId >= 0 ? getTabPreviewChromeGroup(tab.groupId) : null),
+    settle(getTabPreviewInfo(tab.url)),
+    settle(getTabPreviewOpener(tab)),
+  ]).then(([ordinalsResult, chromeGroupResult, infoResult, openerResult]) => {
+    if (tabPreviewTabId !== tabId) return;
+    const ordinals = ordinalsResult.ok ? ordinalsResult.value : null;
+    const info = infoResult.value || {};
+    card.innerHTML = buildTabPreviewHtml(tab, {
+      ordinal: ordinals instanceof Map ? ordinals.get(Number(tab.windowId)) : undefined,
+      chromeGroup: chromeGroupResult.value,
+      bookmark: info.bookmark,
+      history: info.history,
+      readingList: info.readingList,
+      sessionCount: info.sessionCount || 0,
+      opener: openerResult.value,
+      sameSiteCount: getTabPreviewSameSiteCount(tab.url),
+    });
+    if (!positionTabPreview(card, chip)) {
+      hideTabPreview();
+      return;
+    }
+    card.classList.add('is-visible');
+    card.setAttribute('aria-hidden', 'false');
+  }).catch(() => hideTabPreview());
+}
+
+function scheduleTabPreview(chip) {
+  const tabId = chip?.dataset?.tabId;
+  if (!tabId) return;
+  if (tabPreviewTabId === tabId) return;
+  // Moving between children of the same row must not restart the delay.
+  if (tabPreviewChipEl === chip && tabPreviewTimer) return;
+  clearTimeout(tabPreviewTimer);
+  tabPreviewChipEl = chip;
+  tabPreviewTimer = setTimeout(() => {
+    tabPreviewTimer = 0;
+    showTabPreview(tabId, chip);
+  }, TAB_PREVIEW_DELAY_MS);
+}
+
+document.addEventListener('pointerover', (event) => {
+  if (document.hidden || pageChipDragState || event.pointerType === 'touch') return;
+  const chip = event.target?.closest?.('.page-chip[data-tab-id]');
+  if (!chip || chip.classList.contains('page-chip--placeholder')) {
+    hideTabPreview();
+    return;
+  }
+  scheduleTabPreview(chip);
+}, true);
+
+document.addEventListener('pointerout', (event) => {
+  const chip = event.target?.closest?.('.page-chip[data-tab-id]');
+  if (!chip || tabPreviewChipEl !== chip) return;
+  const to = event.relatedTarget;
+  if (to && to.closest && to.closest('.page-chip[data-tab-id]')) return;
+  hideTabPreview();
+}, true);
+
+window.addEventListener('scroll', hideTabPreview, { passive: true, capture: true });
+window.addEventListener('resize', hideTabPreview);
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') hideTabPreview();
+});
+document.addEventListener('pointerdown', hideTabPreview, { capture: true, passive: true });
+
+
+/* ----------------------------------------------------------------
+   RECENT VISITS — the browser's recent pages, two compact rows
+
+   Takes the place of the empty quick-links row: eight recently visited pages
+   from local history, shown as two rows of tiles. History is read locally
+   (the permission already exists); nothing leaves the device.
+   ---------------------------------------------------------------- */
+
+const RECENT_VISITS_LIMIT = 8;
+const RECENT_VISITS_SCAN_LIMIT = 60;
+const RECENT_VISITS_CACHE_MS = 60 * 1000;
+let recentVisitsCache = [];
+let recentVisitsCacheAt = 0;
+let lastRecentVisitsRenderKey = '';
+let recentVisitsTimer = 0;
+
+function recentVisitsEscape(value) {
+  return runtimeEscapeHtml ? runtimeEscapeHtml(String(value ?? '')) : String(value ?? '');
+}
+
+function getRecentVisitHost(url) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'file:') {
+      return runtimeT ? runtimeT('localFileLabel') : 'Local file';
+    }
+    return parsed.hostname.replace(/^www\./, '');
+  } catch { return ''; }
+}
+
+function getRecentVisitDisplayTitle(rawTitle = '', url = '', host = '') {
+  const isFile = /^file:/i.test(String(url || ''));
+  if (isFile && (!rawTitle || rawTitle === url || rawTitle.startsWith('file://'))) {
+    try {
+      const pathname = decodeURIComponent(new URL(url).pathname || '');
+      const segments = pathname.split('/').filter(Boolean);
+      if (segments.length) return segments[segments.length - 1];
+    } catch { /* fall through */ }
+  }
+  const stripped = typeof stripTitleNoise === 'function' ? stripTitleNoise(rawTitle) : rawTitle;
+  const smart = typeof smartTitle === 'function' ? smartTitle(stripped, url) : stripped;
+  const cleaned = typeof cleanTitle === 'function' ? cleanTitle(smart, host) : smart;
+  return cleaned || host || url;
+}
+
+function renderRecentVisitCard(item) {
+  const host = getRecentVisitHost(item.url);
+  const iconSources = typeof runtimeGetIconSources === 'function'
+    ? (runtimeGetIconSources({ url: item.url }, 16).sources || [])
+    : [];
+  const icon = iconSources[0] || '';
+  const fallbackSrc = iconSources[1] || '';
+  const title = getRecentVisitDisplayTitle(item.title || '', item.url || '', host);
+  const fallbackLabel = typeof runtimeGetFallbackLabel === 'function'
+    ? runtimeGetFallbackLabel(title, host)
+    : (host || '?').slice(0, 1).toUpperCase();
+  const safeUrl = runtimeEscapeHtmlAttribute ? runtimeEscapeHtmlAttribute(item.url || '') : recentVisitsEscape(item.url);
+  const safeFallback = runtimeEscapeHtmlAttribute ? runtimeEscapeHtmlAttribute(fallbackSrc) : recentVisitsEscape(fallbackSrc);
+  return `<button class="recent-visit-card" type="button" role="listitem"
+      data-action="open-recent-visit" data-recent-url="${safeUrl}"
+      title="${safeUrl}">
+      ${icon ? `<img class="recent-visit-favicon" src="${recentVisitsEscape(icon)}" alt="" data-fallback-src="${safeFallback}">` : ''}
+      <span class="recent-visit-favicon-fallback" aria-hidden="true"${icon ? ' style="display:none"' : ''}>${recentVisitsEscape(fallbackLabel)}</span>
+      <span class="recent-visit-text">
+        <span class="recent-visit-label">${recentVisitsEscape(title)}</span>
+        <span class="recent-visit-host">${recentVisitsEscape(host)}</span>
+      </span>
+    </button>`;
+}
+
+async function loadRecentVisits(force = false) {
+  if (!force && recentVisitsCache.length
+    && Date.now() - recentVisitsCacheAt < RECENT_VISITS_CACHE_MS) {
+    return recentVisitsCache;
+  }
+  if (typeof chrome.history?.search !== 'function') return [];
+  try {
+    const items = await chrome.history.search({
+      text: '',
+      maxResults: RECENT_VISITS_SCAN_LIMIT,
+      startTime: Date.now() - 14 * 24 * 60 * 60 * 1000,
+    });
+    const seen = new Set();
+    const picked = [];
+    for (const item of Array.isArray(items) ? items : []) {
+      const url = String(item?.url || '');
+      if (!url || seen.has(url)) continue;
+      if (runtimeIsRestorableTabUrl && !runtimeIsRestorableTabUrl(url)) continue;
+      if (isTabHarborNewTabUrl && isTabHarborNewTabUrl(url)) continue;
+      seen.add(url);
+      picked.push({
+        url,
+        title: item.title || '',
+        lastVisitTime: Number(item.lastVisitTime) || 0,
+      });
+      if (picked.length >= RECENT_VISITS_LIMIT) break;
+    }
+    picked.sort((a, b) => b.lastVisitTime - a.lastVisitTime);
+    recentVisitsCache = picked;
+    recentVisitsCacheAt = Date.now();
+    return picked;
+  } catch {
+    return [];
+  }
+}
+
+function renderRecentVisitsSkeleton(count = RECENT_VISITS_LIMIT) {
+  const section = document.getElementById('recentVisitsSection');
+  const grid = document.getElementById('recentVisitsGrid');
+  if (!section || !grid || grid.children.length) return;
+  section.hidden = false;
+  grid.innerHTML = Array.from({ length: count }, () =>
+    '<div class="recent-visit-skeleton" aria-hidden="true"></div>'
+  ).join('');
+}
+
+async function renderRecentVisits(force = false) {
+  const section = document.getElementById('recentVisitsSection');
+  const grid = document.getElementById('recentVisitsGrid');
+  const title = document.getElementById('recentVisitsTitle');
+  if (!section || !grid) return;
+  if (typeof themePreferences !== 'undefined' && themePreferences.recentVisitsEnabled === false) {
+    section.hidden = true;
+    grid.innerHTML = '';
+    lastRecentVisitsRenderKey = '';
+    syncBookmarksListHeight();
+    return;
+  }
+
+  const items = await loadRecentVisits(force);
+  if (title) title.textContent = runtimeT ? runtimeT('recentVisitsTitle') : 'Recent';
+  if (!items.length) {
+    section.hidden = true;
+    grid.innerHTML = '';
+    return;
+  }
+  const hadSkeleton = Boolean(grid.querySelector('.recent-visit-skeleton'));
+  const wasHidden = section.hidden;
+  section.hidden = false;
+  const renderKey = JSON.stringify(items.map(item => [item.url, item.title]));
+  if (renderKey !== lastRecentVisitsRenderKey || !grid.innerHTML) {
+    lastRecentVisitsRenderKey = renderKey;
+    grid.innerHTML = items.map(renderRecentVisitCard).join('');
+  }
+  if (wasHidden && !hadSkeleton) {
+    section.classList.add('is-entering');
+    section.addEventListener('animationend', () => section.classList.remove('is-entering'), { once: true });
+  }
+  syncBookmarksListHeight();
+  requestAnimationFrame(syncBookmarksListHeight);
+}
+
+function scheduleRecentVisitsRefresh() {
+  clearTimeout(recentVisitsTimer);
+  recentVisitsTimer = setTimeout(() => { void renderRecentVisits(true); }, 1200);
+}
+
+if (chrome.history?.onVisited?.addListener) {
+  chrome.history.onVisited.addListener(scheduleRecentVisitsRefresh);
+}
+
+/* ----------------------------------------------------------------
+   BOOKMARKS PANEL — a tree of the browser's bookmarks, in the right rail
+
+   The whole tree is cached once; only expanded branches are rendered, so a
+   big bookmark collection stays cheap. A local search box filters every
+   bookmark (title + URL) and shows each hit with its folder path. Read-only:
+   the "bookmarks" permission is never used to modify anything.
+   ---------------------------------------------------------------- */
+
+const BOOKMARKS_EXPANDED_KEY = 'tabHarborBookmarksExpanded';
+let bookmarksNodeMap = new Map();
+let bookmarksTreeRootIds = [];
+let bookmarksExpanded = new Set();
+let bookmarksExpandedLoaded = false;
+let bookmarksSearchQuery = '';
+let lastBookmarksRenderHtml = '';
+let bookmarksChangeSubscribed = false;
+let bookmarksRenderTimer = 0;
+let bookmarksSearchTimer = 0;
+
+function bookmarksEscape(value) {
+  return runtimeEscapeHtml ? runtimeEscapeHtml(String(value ?? '')) : String(value ?? '');
+}
+
+function bookmarksT(key, fallback) {
+  if (runtimeT) {
+    const value = runtimeT(key);
+    if (value && value !== key) return value;
+  }
+  return fallback;
+}
+
+function loadBookmarksExpandedState() {
+  if (bookmarksExpandedLoaded) return;
+  bookmarksExpandedLoaded = true;
+  try {
+    const raw = localStorage.getItem(BOOKMARKS_EXPANDED_KEY);
+    const ids = raw ? JSON.parse(raw) : [];
+    if (Array.isArray(ids)) bookmarksExpanded = new Set(ids.map(String));
+  } catch { /* storage unavailable */ }
+}
+
+function saveBookmarksExpandedState() {
+  try {
+    localStorage.setItem(
+      BOOKMARKS_EXPANDED_KEY,
+      JSON.stringify([...bookmarksExpanded].slice(0, 200))
+    );
+  } catch { /* quota / disabled storage */ }
+}
+
+async function ensureBookmarksTreeData(force = false) {
+  if (typeof chrome.bookmarks?.getTree !== 'function') return false;
+  if (!force && bookmarksNodeMap.size) return true;
+
+  const tree = await chrome.bookmarks.getTree();
+  const map = new Map();
+  const rootIds = [];
+
+  const walk = (node, depth, parentTitles) => {
+    if (!node || node.id == null) return;
+    const entry = {
+      id: String(node.id),
+      title: node.title || '',
+      url: node.url || '',
+      parentId: node.parentId || '',
+      depth,
+      parentTitles,
+      folder: !node.url,
+      children: [],
+    };
+    map.set(entry.id, entry);
+    for (const child of node.children || []) {
+      if (!child || child.id == null) continue;
+      entry.children.push(String(child.id));
+      walk(child, depth + 1, [...parentTitles, entry.title].filter(Boolean));
+    }
+  };
+
+  for (const root of tree?.[0]?.children || []) {
+    if (!root || root.id == null) continue;
+    rootIds.push(String(root.id));
+    walk(root, 0, []);
+  }
+
+  bookmarksNodeMap = map;
+  bookmarksTreeRootIds = rootIds;
+
+  // First visit: open the bookmarks bar so the panel is not a wall of roots.
+  if (!bookmarksExpanded.size) {
+    const bar = rootIds.find(id => /书签栏|bookmarks bar|favorites bar/i.test(map.get(id)?.title || ''))
+      || rootIds[0];
+    if (bar) bookmarksExpanded.add(bar);
+  }
+  return true;
+}
+
+const BOOKMARK_FOLDER_GLYPH = `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.7" stroke="currentColor">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6.75A1.5 1.5 0 0 1 5.25 5.25h3.69c.4 0 .78.16 1.06.44l1.31 1.31h6.44a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 17.75 19H5.25a1.5 1.5 0 0 1-1.5-1.5V6.75Z" />
+        </svg>`;
+
+function bookmarkDepthGuides(depth) {
+  if (!depth) return '';
+  return `<span class="bookmark-guides" aria-hidden="true">${'<span class="bookmark-guide"></span>'.repeat(depth)}</span>`;
+}
+
+function renderBookmarkFolderRow(node, depth) {
+  const expanded = bookmarksExpanded.has(node.id);
+  const childCount = node.children.length;
+  return `<button class="bookmark-row bookmark-row--folder${expanded ? ' is-expanded' : ''}" type="button" role="listitem"
+      data-action="toggle-bookmark-folder" data-bookmark-folder-id="${bookmarksEscape(node.id)}"
+      aria-expanded="${expanded}"
+      style="--bookmark-band-left:${depth ? depth * 14 - 2 : 0}px;padding-left:${8 + depth * 14}px">
+      ${bookmarkDepthGuides(depth)}
+      <span class="bookmark-row-chevron${expanded ? ' is-open' : ''}" aria-hidden="true">
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
+          <path stroke-linecap="round" stroke-linejoin="round" d="m9 6 6 6-6 6" />
+        </svg>
+      </span>
+      <span class="bookmark-folder-icon" aria-hidden="true">${BOOKMARK_FOLDER_GLYPH}</span>
+      <span class="bookmark-row-title">${bookmarksEscape(node.title || bookmarksT('bookmarksUntitledFolder', 'Untitled folder'))}</span>
+      ${childCount ? `<span class="bookmark-row-count" aria-hidden="true">${childCount}</span>` : ''}
+    </button>`;
+}
+
+function renderBookmarkLinkRow(node, { depth = 0 } = {}) {
+  const iconData = typeof runtimeGetIconSources === 'function'
+    ? runtimeGetIconSources({ url: node.url }, 16)
+    : { sources: [], hostname: '' };
+  const icon = iconData.sources?.[0] || '';
+  const fallbackSrc = iconData.sources?.[1] || '';
+  const title = node.title || node.url || '';
+  const fallbackLabel = typeof runtimeGetFallbackLabel === 'function'
+    ? runtimeGetFallbackLabel(title, iconData.hostname)
+    : (title || '?').slice(0, 1).toUpperCase();
+  const safeUrl = runtimeEscapeHtmlAttribute ? runtimeEscapeHtmlAttribute(node.url || '') : bookmarksEscape(node.url);
+  const safeFallback = runtimeEscapeHtmlAttribute ? runtimeEscapeHtmlAttribute(fallbackSrc) : bookmarksEscape(fallbackSrc);
+  return `<button class="bookmark-row" type="button" role="listitem"
+      data-action="open-bookmark" data-bookmark-url="${safeUrl}"
+      title="${safeUrl}" style="padding-left:${8 + depth * 14}px">
+      ${bookmarkDepthGuides(depth)}
+      ${icon ? `<img class="bookmark-favicon" src="${bookmarksEscape(icon)}" alt="" data-fallback-src="${safeFallback}">` : ''}
+      <span class="bookmark-favicon-fallback" aria-hidden="true"${icon ? ' style="display:none"' : ''}>${bookmarksEscape(fallbackLabel)}</span>
+      <span class="bookmark-row-text">
+        <span class="bookmark-row-title">${bookmarksEscape(title)}</span>
+      </span>
+    </button>`;
+}
+
+function renderBookmarkChildren(node, depth) {
+  if (!node?.children?.length) return '';
+  const children = node.children
+    .map(id => bookmarksNodeMap.get(id))
+    .filter(Boolean)
+    .map(child => renderBookmarkNode(child, depth + 1))
+    .join('');
+  if (!children) return '';
+  return `<div class="bookmark-children"><div class="bookmark-children-inner">${children}</div></div>`;
+}
+
+function renderBookmarkNode(node, depth) {
+  if (!node.folder) return renderBookmarkLinkRow(node, { depth });
+  const row = renderBookmarkFolderRow(node, depth);
+  if (!bookmarksExpanded.has(node.id)) return row;
+  return row + renderBookmarkChildren(node, depth);
+}
+
+function renderBookmarkTree() {
+  return bookmarksTreeRootIds
+    .map(id => bookmarksNodeMap.get(id))
+    .filter(Boolean)
+    .map(root => renderBookmarkNode(root, 0))
+    .join('');
+}
+
+/**
+ * toggleBookmarkFolderRow()
+ *
+ * Expand/collapse a folder in place: the children wrapper is inserted or
+ * removed without re-rendering the list, and its height is animated from the
+ * measured content height. Re-rendering on every click was what made the list
+ * jump; this keeps scroll position and sibling rows still.
+ */
+function toggleBookmarkFolderRow(row, node) {
+  if (!row || !node || row.dataset.animating === '1') return;
+  const reducedMotion = window.matchMedia
+    ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    : false;
+  const chevron = row.querySelector('.bookmark-row-chevron');
+  const expanded = bookmarksExpanded.has(node.id);
+
+  if (expanded) {
+    bookmarksExpanded.delete(node.id);
+    saveBookmarksExpandedState();
+    row.classList.remove('is-expanded');
+    row.setAttribute('aria-expanded', 'false');
+    chevron?.classList.remove('is-open');
+
+    const wrap = row.nextElementSibling;
+    if (!wrap || !wrap.classList.contains('bookmark-children')) return;
+    if (reducedMotion) {
+      wrap.remove();
+      return;
+    }
+    const height = wrap.getBoundingClientRect().height;
+    wrap.style.height = `${height}px`;
+    wrap.style.overflow = 'hidden';
+    row.dataset.animating = '1';
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      wrap.remove();
+      delete row.dataset.animating;
+    };
+    requestAnimationFrame(() => {
+      wrap.style.transition = 'height 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+      wrap.style.height = '0px';
+    });
+    wrap.addEventListener('transitionend', finish, { once: true });
+    setTimeout(finish, 320);
+    return;
+  }
+
+  bookmarksExpanded.add(node.id);
+  saveBookmarksExpandedState();
+  row.classList.add('is-expanded');
+  row.setAttribute('aria-expanded', 'true');
+  chevron?.classList.add('is-open');
+
+  const html = renderBookmarkChildren(node, node.depth);
+  if (!html) return;
+  row.insertAdjacentHTML('afterend', html);
+
+  const wrap = row.nextElementSibling;
+  if (!wrap || !wrap.classList.contains('bookmark-children')) return;
+  if (reducedMotion) return;
+
+  const target = wrap.firstElementChild ? wrap.firstElementChild.scrollHeight : wrap.scrollHeight;
+  wrap.style.height = '0px';
+  wrap.style.overflow = 'hidden';
+  row.dataset.animating = '1';
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    wrap.style.height = '';
+    wrap.style.overflow = '';
+    wrap.style.transition = '';
+    delete row.dataset.animating;
+  };
+  requestAnimationFrame(() => {
+    wrap.style.transition = 'height 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+    wrap.style.height = `${target}px`;
+  });
+  wrap.addEventListener('transitionend', finish, { once: true });
+  setTimeout(finish, 320);
+}
+
+function getBookmarkSearchResults(query) {
+  const needle = String(query || '').trim().toLowerCase();
+  if (!needle) return [];
+  const results = [];
+  for (const node of bookmarksNodeMap.values()) {
+    if (!node.url) continue;
+    if ((node.title || '').toLowerCase().includes(needle)
+      || node.url.toLowerCase().includes(needle)) {
+      results.push(node);
+    }
+  }
+  results.sort((a, b) => (a.title || a.url).localeCompare(b.title || b.url));
+  return results.slice(0, 40);
+}
+
+function groupBookmarkSearchResults(results) {
+  const groups = new Map();
+  for (const node of results) {
+    const path = (node.parentTitles || []).join(' / ')
+      || bookmarksT('bookmarksTitle', 'Bookmarks');
+    if (!groups.has(path)) groups.set(path, []);
+    groups.get(path).push(node);
+  }
+  return [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+}
+
+function renderBookmarkSearchResults(query) {
+  const results = getBookmarkSearchResults(query);
+  if (!results.length) {
+    return `<div class="bookmarks-empty">${bookmarksEscape(bookmarksT('bookmarksNoResults', 'No matching bookmarks'))}</div>`;
+  }
+  return groupBookmarkSearchResults(results).map(([path, nodes]) => `
+    <div class="bookmark-result-group" role="group">
+      <div class="bookmark-result-head">
+        <span class="bookmark-folder-icon" aria-hidden="true">${BOOKMARK_FOLDER_GLYPH}</span>
+        <span class="bookmark-result-path">${bookmarksEscape(path)}</span>
+        <span class="bookmark-row-count" aria-hidden="true">${nodes.length}</span>
+      </div>
+      ${nodes.map(node => renderBookmarkLinkRow(node, { depth: 1 })).join('')}
+    </div>`).join('');
+}
+
+/**
+ * syncBookmarksListHeight()
+ *
+ * The list must end above the viewport bottom regardless of what sits above it
+ * (greeting, search, recent visits). A fixed calc() could not know that offset,
+ * so measure the list's current top and cap its height to the remaining space.
+ */
+function syncBookmarksListHeight() {
+  const panel = document.getElementById('bookmarksPanel');
+  const list = document.getElementById('bookmarksList');
+  if (!panel || !list || panel.hidden) return;
+
+  const panelRect = panel.getBoundingClientRect();
+  const listRect = list.getBoundingClientRect();
+  const listTop = listRect.top;
+  const previous = panel.previousElementSibling;
+  const previousRect = previous && !previous.hidden && previous.getBoundingClientRect().height > 0
+    ? previous.getBoundingClientRect()
+    : null;
+
+  // Symmetric vertical rhythm: the gap above the panel equals the gap from the
+  // panel's bottom edge to the viewport bottom.
+  const topGap = previousRect
+    ? Math.max(12, Math.round(panelRect.top - previousRect.bottom))
+    : 22;
+  const panelStyles = window.getComputedStyle ? window.getComputedStyle(panel) : null;
+  const padBottom = parseFloat(panelStyles?.paddingBottom) || 12;
+  const borderBottom = parseFloat(panelStyles?.borderBottomWidth) || 0;
+  const listStyles = window.getComputedStyle ? window.getComputedStyle(list) : null;
+  const listPadTop = parseFloat(listStyles?.paddingTop) || 0;
+  const listPadBottom = parseFloat(listStyles?.paddingBottom) || 0;
+  const firstRow = list.querySelector('.bookmark-row');
+  const rowHeight = firstRow ? firstRow.getBoundingClientRect().height : 0;
+
+  const available = (window.innerHeight - topGap)
+    - listTop
+    - padBottom
+    - borderBottom;
+  let height = Math.max(180, Math.min(Math.floor(available), 560));
+
+  // Snap to whole rows so the panel never ends on a half-cut bookmark.
+  if (rowHeight >= 8) {
+    const chromeHeight = listPadTop + listPadBottom;
+    const fullRows = Math.max(1, Math.floor((height - chromeHeight) / rowHeight));
+    height = Math.min(height, Math.floor(fullRows * rowHeight + chromeHeight));
+  }
+  const nextMaxHeight = `${height}px`;
+  if (list.style.maxHeight !== nextMaxHeight) {
+    list.style.maxHeight = nextMaxHeight;
+  }
+}
+
+window.addEventListener('resize', () => {
+  clearTimeout(syncBookmarksListHeight.__timer);
+  syncBookmarksListHeight.__timer = setTimeout(syncBookmarksListHeight, 150);
+});
+
+window.addEventListener('scroll', () => {
+  const header = document.querySelector('.dashboard-columns .page-header');
+  if (!header) return;
+  const top = Math.round(header.getBoundingClientRect().top);
+  if (top !== syncBookmarksListHeight.__lastHeaderTop) {
+    syncBookmarksListHeight.__lastHeaderTop = top;
+    requestAnimationFrame(syncBookmarksListHeight);
+  }
+}, { passive: true });
+
+async function renderBookmarksPanel() {
+  const section = document.getElementById('bookmarksPanel');
+  const list = document.getElementById('bookmarksList');
+  const titleEl = document.getElementById('bookmarksTitle');
+  const input = document.getElementById('bookmarksSearchInput');
+  const clearBtn = document.getElementById('bookmarksSearchClear');
+  if (!section || !list) return;
+  if (titleEl) titleEl.textContent = bookmarksT('bookmarksTitle', 'Bookmarks');
+  if (typeof themePreferences !== 'undefined' && themePreferences.bookmarksEnabled === false) {
+    section.hidden = true;
+    section.classList.remove('is-awaiting-reveal');
+    return;
+  }
+
+  try {
+    loadBookmarksExpandedState();
+    const ready = await ensureBookmarksTreeData();
+    if (!ready || !bookmarksNodeMap.size) {
+      section.hidden = true;
+      section.classList.remove('is-awaiting-reveal');
+      return;
+    }
+    const wasHidden = section.hidden;
+    if (wasHidden) {
+      section.hidden = false;
+      // Invisible but laid out, so the first measurement and paint agree.
+      section.classList.add('is-awaiting-reveal');
+    }
+
+    const query = bookmarksSearchQuery.trim();
+    if (input) {
+      input.placeholder = bookmarksT('bookmarksSearchPlaceholder', 'Search bookmarks');
+      if (input.value !== bookmarksSearchQuery) input.value = bookmarksSearchQuery;
+    }
+    if (clearBtn) {
+      clearBtn.hidden = !query;
+      clearBtn.setAttribute('aria-label', bookmarksT('clearBookmarkSearch', 'Clear search'));
+    }
+
+    let nextHtml;
+    if (query) {
+      nextHtml = renderBookmarkSearchResults(query);
+    } else {
+      const treeHtml = renderBookmarkTree();
+      nextHtml = treeHtml
+        || `<div class="bookmarks-empty">${bookmarksEscape(bookmarksT('bookmarksEmpty', 'No bookmarks in this folder'))}</div>`;
+    }
+    if (nextHtml !== lastBookmarksRenderHtml || !list.innerHTML) {
+      list.innerHTML = nextHtml;
+      lastBookmarksRenderHtml = nextHtml;
+    }
+    syncBookmarksListHeight();
+    if (!wasHidden) {
+      requestAnimationFrame(syncBookmarksListHeight);
+    } else {
+      requestAnimationFrame(() => {
+        syncBookmarksListHeight();
+        setTimeout(() => {
+          syncBookmarksListHeight();
+          section.classList.remove('is-awaiting-reveal');
+          section.classList.add('is-entering');
+          section.addEventListener('animationend', () => {
+            section.classList.remove('is-entering');
+          }, { once: true });
+        }, 80);
+      });
+    }
+  } catch {
+    section.hidden = true;
+    section.classList.remove('is-awaiting-reveal');
+  }
+}
+
+function subscribeBookmarkChanges() {
+  if (bookmarksChangeSubscribed || !chrome.bookmarks?.onCreated) return;
+  bookmarksChangeSubscribed = true;
+  const refresh = () => {
+    bookmarksNodeMap = new Map();
+    lastBookmarksRenderHtml = '';
+    clearTimeout(bookmarksRenderTimer);
+    bookmarksRenderTimer = setTimeout(() => { void renderBookmarksPanel(); }, 250);
+  };
+  ['onCreated', 'onRemoved', 'onChanged', 'onMoved', 'onChildrenReordered', 'onImportEnded'].forEach(name => {
+    try { chrome.bookmarks[name]?.addListener(refresh); } catch { /* event not available */ }
+  });
+}
+
+document.addEventListener('keydown', (event) => {
+  if (event.target?.id === 'bookmarksSearchInput') {
+    if (event.key === 'Escape' && bookmarksSearchQuery) {
+      event.preventDefault();
+      event.stopPropagation();
+      bookmarksSearchQuery = '';
+      event.target.value = '';
+      void renderBookmarksPanel();
+      return;
+    }
+    if (event.key === 'Enter' && !event.isComposing) {
+      const firstHit = document.querySelector('#bookmarksList .bookmark-row[data-action="open-bookmark"]');
+      if (firstHit) {
+        event.preventDefault();
+        firstHit.click();
+      }
+      return;
+    }
+    return;
+  }
+
+  if (
+    event.key === '/' &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !event.shiftKey
+  ) {
+    const activeEl = document.activeElement;
+    const isEditable = Boolean(
+      activeEl && (
+        activeEl.isContentEditable ||
+        ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName)
+      )
+    );
+    if (isEditable || themeMenuOpen || deferredPanelOpen || leftDrawerOpen || tabPickerOpen || shortcutEditorState?.open) {
+      return;
+    }
+    const searchInput = document.getElementById('headerSearchInput');
+    if (searchInput && !searchInput.closest('[hidden]')) {
+      event.preventDefault();
+      searchInput.focus({ preventScroll: true });
+      searchInput.select?.();
+    }
+  }
+}, true);
+
+document.addEventListener('auxclick', async (event) => {
+  if (event.button !== 1) return;
+  const actionEl = event.target?.closest?.('[data-action]');
+  if (!actionEl) return;
+  const action = actionEl.dataset.action;
+  let url = '';
+  if (action === 'open-recent-visit') url = actionEl.dataset.recentUrl || '';
+  else if (action === 'open-bookmark') url = actionEl.dataset.bookmarkUrl || '';
+  else if (action === 'open-quick-shortcut') url = actionEl.dataset.shortcutUrl || '';
+  else if (action === 'open-recently-closed-tab') url = actionEl.dataset.closedUrl || '';
+  else if (action === 'open-reading-list-entry') url = actionEl.dataset.readingUrl || '';
+  if (!url) return;
+  event.preventDefault();
+  if (chrome?.tabs?.create) {
+    await chrome.tabs.create({ url, active: false });
+  } else {
+    window.open(url, '_blank', 'noopener');
+  }
+});
+
+document.addEventListener('input', (event) => {
+  if (event.target?.id !== 'bookmarksSearchInput') return;
+  bookmarksSearchQuery = event.target.value || '';
+  clearTimeout(bookmarksSearchTimer);
+  bookmarksSearchTimer = setTimeout(() => { void renderBookmarksPanel(); }, 120);
+});
+
+
+/* ----------------------------------------------------------------
    EVENT HANDLERS — using event delegation
 
    One listener on document handles ALL button clicks.
@@ -5897,7 +7560,10 @@ function updateBackToTopVisibility() {
 
 document.addEventListener('click', async (e) => {
   // Clicking outside the tab cards (and the batch action bar) clears the
-  // highlight-only selection.
+  // highlight-only selection. Any click clears in-page keyboard focus highlight.
+  if (typeof clearKeyboardElementFocus === 'function') {
+    clearKeyboardElementFocus();
+  }
   if (selectedPageChipIds.size > 0 && !e.target.closest('.mission-card') && !e.target.closest('#pageChipBatchBar')) {
     clearPageChipSelection();
   }
@@ -5940,7 +7606,7 @@ document.addEventListener('click', async (e) => {
   if (action === 'select-theme') {
     const paletteId = actionEl.dataset.paletteId || 'paper';
     await saveThemePreferences({ paletteId });
-    setThemeMenuOpen(false, { restoreFocus: true });
+    setThemeMenuOpen(false);
     showToast(runtimeT ? runtimeT('toastThemeUpdated') : 'Theme updated');
     return;
   }
@@ -5948,7 +7614,7 @@ document.addEventListener('click', async (e) => {
   if (action === 'select-theme-mode') {
     const mode = actionEl.dataset.themeMode || 'system';
     await saveThemePreferences({ mode });
-    setThemeMenuOpen(false, { restoreFocus: true });
+    setThemeMenuOpen(false);
     const modeLabelKey = {
       system: 'themeModeSystem',
       light: 'themeModeLight',
@@ -6011,7 +7677,7 @@ document.addEventListener('click', async (e) => {
       videoPlayback: 'playing',
     });
     await globalThis.TabHarborVideoWallpaperStore?.clearVideoBlob(resourceId).catch(() => {});
-    setThemeMenuOpen(false, { restoreFocus: true });
+    setThemeMenuOpen(false);
     showToast(runtimeT ? runtimeT('toastVideoWallpaperCleared') : 'Video wallpaper cleared');
     return;
   }
@@ -6025,7 +7691,7 @@ document.addEventListener('click', async (e) => {
       option.classList.toggle('is-active', isActive);
       option.setAttribute('aria-pressed', String(isActive));
     });
-    setThemeMenuOpen(false, { restoreFocus: true });
+    setThemeMenuOpen(false);
     return;
   }
 
@@ -6051,7 +7717,7 @@ document.addEventListener('click', async (e) => {
 
   if (action === 'clear-custom-background') {
     await saveThemePreferences({ customBackground: '', backgroundType: 'none' });
-    setThemeMenuOpen(false, { restoreFocus: true });
+    setThemeMenuOpen(false);
     showToast(runtimeT ? runtimeT('toastBackgroundCleared') : 'Background cleared');
     return;
   }
@@ -6131,6 +7797,65 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
+  if (action === 'toggle-recent-visits') {
+    const nextEnabled = !(typeof themePreferences !== 'undefined' && themePreferences.recentVisitsEnabled !== false);
+    await saveThemePreferences({ recentVisitsEnabled: nextEnabled });
+    const toggleSwitch = document.querySelector('[data-action="toggle-recent-visits"]');
+    if (toggleSwitch) {
+      toggleSwitch.classList.toggle('is-active', nextEnabled);
+      toggleSwitch.setAttribute('aria-pressed', String(nextEnabled));
+    }
+    await renderRecentVisits(true);
+    return;
+  }
+
+  if (action === 'toggle-bookmarks') {
+    const nextEnabled = !(typeof themePreferences !== 'undefined' && themePreferences.bookmarksEnabled !== false);
+    await saveThemePreferences({ bookmarksEnabled: nextEnabled });
+    const toggleSwitch = document.querySelector('[data-action="toggle-bookmarks"]');
+    if (toggleSwitch) {
+      toggleSwitch.classList.toggle('is-active', nextEnabled);
+      toggleSwitch.setAttribute('aria-pressed', String(nextEnabled));
+    }
+    await renderBookmarksPanel();
+    return;
+  }
+
+  if (action === 'clear-header-search') {
+    e.preventDefault();
+    const searchInput = getSearchSuggestionsInput();
+    if (searchInput) {
+      searchInput.value = '';
+      syncHeaderSearchChrome();
+      closeSearchSuggestions({ restoreFocus: true });
+    }
+    return;
+  }
+
+  if (action === 'copy-desk-scratchpad') {
+    e.preventDefault();
+    const scratchEl = document.getElementById('deskScratchpadInput');
+    const text = String(scratchEl?.value || '').trim();
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(runtimeT ? runtimeT('toastNoteCopied') : 'Note copied');
+    } catch { /* clipboard unavailable */ }
+    return;
+  }
+
+  if (action === 'toggle-shortcuts-help') {
+    e.preventDefault();
+    setShortcutsHelpOpen(!shortcutsHelpOpen);
+    return;
+  }
+
+  if (action === 'close-shortcuts-help') {
+    e.preventDefault();
+    setShortcutsHelpOpen(false, { restoreFocus: true });
+    return;
+  }
+
   if (action === 'toggle-sleep-control') {
     const nextEnabled = sleepControlEnabled !== true;
     await saveThemePreferences({ sleepControlEnabled: nextEnabled });
@@ -6178,6 +7903,270 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
+  if (action === 'toggle-open-tabs-scope') {
+    e.preventDefault();
+    await toggleOpenTabsScope();
+    return;
+  }
+
+  if (action === 'open-recent-visit') {
+    e.preventDefault();
+    const url = actionEl.dataset.recentUrl;
+    if (!url) return;
+    if (e.ctrlKey || e.metaKey) {
+      await chrome.tabs.create({ url, active: false });
+      return;
+    }
+    if (e.shiftKey) {
+      await chrome.windows.create({ url, focused: true });
+      return;
+    }
+    await openOrFocusUrl(url);
+    return;
+  }
+
+  if (action === 'open-bookmark') {
+    e.preventDefault();
+    const url = actionEl.dataset.bookmarkUrl;
+    if (!url) return;
+    if (e.ctrlKey || e.metaKey) {
+      await chrome.tabs.create({ url, active: false });
+      return;
+    }
+    if (e.shiftKey) {
+      await chrome.windows.create({ url, focused: true });
+      return;
+    }
+    await openOrFocusUrl(url);
+    return;
+  }
+
+  if (action === 'toggle-bookmark-folder') {
+    e.preventDefault();
+    const node = bookmarksNodeMap.get(String(actionEl.dataset.bookmarkFolderId || ''));
+    if (node) toggleBookmarkFolderRow(actionEl, node);
+    return;
+  }
+
+  if (action === 'clear-bookmark-search') {
+    e.preventDefault();
+    bookmarksSearchQuery = '';
+    const searchInput = document.getElementById('bookmarksSearchInput');
+    if (searchInput) searchInput.value = '';
+    await renderBookmarksPanel();
+    return;
+  }
+
+  if (action === 'switch-drawer-view') {
+    e.preventDefault();
+    if (typeof switchDeskDrawerView === 'function') {
+      await switchDeskDrawerView(actionEl.dataset.view || 'todos');
+    }
+    return;
+  }
+
+  if (action === 'toggle-reading-list-add') {
+    e.preventDefault();
+    readingListAddOpen = !readingListAddOpen;
+    if (typeof renderReadingListPanel === 'function') {
+      await renderReadingListPanel();
+      if (readingListAddOpen) {
+        document.getElementById('readingListUrlInput')?.focus?.({ preventScroll: true });
+      }
+    }
+    return;
+  }
+
+  if (action === 'open-reading-list-entry') {
+    e.preventDefault();
+    const url = actionEl.dataset.readingUrl || '';
+    if (!url) return;
+    if (e.ctrlKey || e.metaKey) {
+      await chrome.tabs.create({ url, active: false });
+      return;
+    }
+    await openOrFocusUrl(url);
+    return;
+  }
+
+  if (action === 'toggle-reading-list-read') {
+    e.preventDefault();
+    const url = actionEl.dataset.readingUrl || '';
+    const hasRead = actionEl.dataset.hasRead === '1';
+    if (url && typeof toggleReadingListEntryRead === 'function') {
+      await toggleReadingListEntryRead(url, hasRead);
+    }
+    return;
+  }
+
+  if (action === 'remove-reading-list-entry') {
+    e.preventDefault();
+    const url = actionEl.dataset.readingUrl || '';
+    if (url && typeof removeReadingListEntryByUrl === 'function') {
+      await removeReadingListEntryByUrl(url);
+      showToast(runtimeT ? runtimeT('toastReadingListRemoved') : 'Removed from reading list');
+    }
+    return;
+  }
+
+  if (action === 'save-current-window-session-drawer') {
+    e.preventDefault();
+    await openTabSessionPicker({ source: 'current-window' });
+    return;
+  }
+
+  if (action === 'toggle-watch-group') {
+    e.preventDefault();
+    const sessionId = actionEl.dataset.savedSessionId || '';
+    if (sessionId && typeof toggleWatchGroupExpanded === 'function') {
+      toggleWatchGroupExpanded(sessionId);
+      if (typeof renderReadingListPanel === 'function') await renderReadingListPanel();
+    }
+    return;
+  }
+
+  if (action === 'restore-watch-group') {
+    e.preventDefault();
+    const sessionId = actionEl.dataset.savedSessionId || '';
+    if (!sessionId) return;
+    try {
+      const result = await restoreSavedTabSession(sessionId);
+      showToast(runtimeT
+        ? runtimeT('toastSessionRestored', { count: result?.restoredCount || 0 })
+        : `Restored ${result?.restoredCount || 0} tabs`);
+    } catch {
+      showToast(runtimeT ? runtimeT('toastSessionActionFailed') : 'Could not update saved tabs');
+    }
+    return;
+  }
+
+  if (action === 'sync-watch-group-to-reading') {
+    e.preventDefault();
+    const sessionId = actionEl.dataset.savedSessionId || '';
+    if (!sessionId || !runtimeGetSavedTabSessions) return;
+    const sessions = await runtimeGetSavedTabSessions();
+    const target = sessions.find(item => String(item?.id || '') === String(sessionId));
+    const added = await syncTabsToChromeReadingList(target?.tabs || []);
+    if (typeof renderReadingListPanel === 'function') await renderReadingListPanel();
+    showToast(runtimeT
+      ? runtimeT('toastWatchGroupSyncedReading', { count: added })
+      : `Added ${added} tabs to Chrome Reading List`);
+    return;
+  }
+
+  if (action === 'delete-watch-group') {
+    e.preventDefault();
+    const sessionId = actionEl.dataset.savedSessionId || '';
+    const deleteApi = globalThis.TabHarborTabSessions?.deleteSavedTabSession;
+    if (!sessionId || typeof deleteApi !== 'function') return;
+    await deleteApi(sessionId);
+    if (typeof renderReadingListPanel === 'function') await renderReadingListPanel();
+    showToast(runtimeT ? runtimeT('toastSessionDeleted') : 'Session deleted');
+    return;
+  }
+
+  if (action === 'open-watch-group-tab') {
+    e.preventDefault();
+    const url = actionEl.dataset.tabUrl || '';
+    if (!url) return;
+    await restoreSavedTabToBrowser(url);
+    showToast(runtimeT ? runtimeT('toastSavedSessionTabRestored') : 'Restored tab');
+    return;
+  }
+
+  if (action === 'push-watch-tab-to-reading') {
+    e.preventDefault();
+    const url = actionEl.dataset.tabUrl || '';
+    const title = actionEl.dataset.tabTitle || '';
+    if (url && typeof addReadingListEntry === 'function') {
+      await addReadingListEntry(url, title);
+      showToast(runtimeT ? runtimeT('toastReadingListAdded') : 'Added to reading list');
+    }
+    return;
+  }
+
+  if (action === 'remove-watch-group-tab') {
+    e.preventDefault();
+    const sessionId = actionEl.dataset.savedSessionId || '';
+    const tabIndex = Number(actionEl.dataset.savedTabIndex);
+    const sessionsApi = globalThis.TabHarborTabSessions;
+    if (!sessionId || !Number.isInteger(tabIndex) || !sessionsApi?.getSavedTabSessions) return;
+    const sessions = await sessionsApi.getSavedTabSessions();
+    const session = sessions.find(item => String(item?.id || '') === String(sessionId));
+    if (!session || !Array.isArray(session.tabs)) return;
+    const nextTabs = session.tabs.filter((_, idx) => idx !== tabIndex);
+    if (nextTabs.length === 0 && typeof sessionsApi.deleteSavedTabSession === 'function') {
+      await sessionsApi.deleteSavedTabSession(sessionId);
+    } else if (typeof sessionsApi.updateSavedTabSessionTabs === 'function') {
+      await sessionsApi.updateSavedTabSessionTabs(sessionId, nextTabs);
+    }
+    if (typeof renderReadingListPanel === 'function') await renderReadingListPanel();
+    return;
+  }
+
+  if (action === 'toggle-left-drawer') {
+    e.preventDefault();
+    if (typeof setLeftDrawerOpen === 'function') {
+      setLeftDrawerOpen(!leftDrawerOpen);
+    }
+    return;
+  }
+
+  if (action === 'close-left-drawer') {
+    e.preventDefault();
+    if (typeof setLeftDrawerOpen === 'function') {
+      setLeftDrawerOpen(false);
+    }
+    return;
+  }
+
+  if (action === 'toggle-recently-closed-search') {
+    e.preventDefault();
+    recentlyClosedSearchOpen = !recentlyClosedSearchOpen;
+    if (!recentlyClosedSearchOpen) recentlyClosedSearchQuery = '';
+    if (typeof renderRecentlyClosedPanel === 'function') {
+      await renderRecentlyClosedPanel();
+      if (recentlyClosedSearchOpen) {
+        document.getElementById('recentlyClosedSearchInput')?.focus?.({ preventScroll: true });
+      }
+    }
+    return;
+  }
+
+  if (action === 'clear-recently-closed') {
+    e.preventDefault();
+    if (typeof clearRecentlyClosedTabEntries === 'function') {
+      await clearRecentlyClosedTabEntries();
+      showToast(runtimeT ? runtimeT('toastClosedTabsCleared') : 'Recently closed cleared');
+    }
+    return;
+  }
+
+  if (action === 'open-recently-closed-tab') {
+    e.preventDefault();
+    const url = actionEl.dataset.closedUrl || '';
+    if (!url) return;
+    if (e.ctrlKey || e.metaKey) {
+      await chrome.tabs.create({ url, active: false });
+      return;
+    }
+    if (typeof openOrFocusUrl === 'function') {
+      await openOrFocusUrl(url);
+    } else if (chrome?.tabs?.create) {
+      await chrome.tabs.create({ url, active: true });
+    }
+    return;
+  }
+
+  if (action === 'dismiss-recently-closed-tab') {
+    e.preventDefault();
+    const url = actionEl.dataset.closedUrl || '';
+    if (url && typeof removeRecentlyClosedTabEntry === 'function') {
+      await removeRecentlyClosedTabEntry(url);
+    }
+    return;
+  }
+
   const card = actionEl.closest('.mission-card');
 
   if (action === 'save-current-window-session') {
@@ -6197,13 +8186,21 @@ document.addEventListener('click', async (e) => {
     e.preventDefault();
     const requestedMode = actionEl.dataset.sessionPickerMode || 'new';
     const nextMode = ['existing', 'replace'].includes(requestedMode) ? requestedMode : 'new';
-    if (nextMode === 'existing' && !tabSessionPickerState.savedSessions?.length) return;
+    if ((nextMode === 'existing' || nextMode === 'replace') && !tabSessionPickerState.savedSessions?.length) return;
     tabSessionPickerState = {
       ...tabSessionPickerState,
       mode: nextMode,
       targetSessionId: tabSessionPickerState.targetSessionId || String(tabSessionPickerState.savedSessions?.[0]?.id || ''),
     };
     renderOpenTabsArea();
+    return;
+  }
+
+  if (action === 'toggle-session-picker-sync-reading') {
+    tabSessionPickerState = {
+      ...tabSessionPickerState,
+      alsoAddToReadingList: Boolean(actionEl.checked),
+    };
     return;
   }
 
@@ -6385,7 +8382,18 @@ document.addEventListener('click', async (e) => {
     // Update footer
     updateOpenTabsStat();
 
-    showToast(runtimeT ? runtimeT('toastTabClosed') : 'Tab closed');
+    const closedUrl = tabUrl && (!runtimeIsRestorableTabUrl || runtimeIsRestorableTabUrl(tabUrl)) ? tabUrl : '';
+    showToast(
+      runtimeT ? runtimeT('toastTabClosed') : 'Tab closed',
+      closedUrl ? {
+        action: {
+          label: runtimeT ? runtimeT('undoButton') : 'Undo',
+          fn: async () => {
+            await chrome.tabs.create({ url: closedUrl, active: true });
+          },
+        },
+      } : undefined
+    );
     return;
   }
 
@@ -6985,7 +8993,6 @@ document.addEventListener('click', (e) => {
   if (todoTrigger) {
     if (Date.now() < deferredTriggerSuppressClickUntil) return;
     const nextOpen = !deferredPanelOpen;
-    drawerView = 'todos';
     setDeferredPanelOpen(nextOpen);
     return;
   }
@@ -6993,7 +9000,154 @@ document.addEventListener('click', (e) => {
   if (e.target.closest('#deferredOverlay')) {
     setDeferredPanelOpen(false);
   }
+
+  if (e.target.closest('#leftDrawerOverlay')) {
+    if (typeof setLeftDrawerOpen === 'function') setLeftDrawerOpen(false);
+  }
+
+  if (e.target.closest('#shortcutsHelpBackdrop')) {
+    setShortcutsHelpOpen(false);
+  }
 });
+
+let shortcutsHelpOpen = false;
+let shortcutsHelpFocusReturnEl = null;
+
+function renderShortcutsHelpGrid() {
+  const grid = document.getElementById('shortcutsHelpGrid');
+  if (!grid) return;
+  const rows = [
+    ['/', '⌘K', runtimeT ? runtimeT('shortcutKeySearch') : 'Focus search'],
+    ['j', 'k', runtimeT ? runtimeT('shortcutKeyNextPrevTab') : 'Next / previous tab'],
+    ['[', ']', runtimeT ? runtimeT('shortcutKeyNextPrevGroup') : 'Next / previous group'],
+    ['Enter', '', runtimeT ? runtimeT('shortcutKeyOpenTab') : 'Open focused tab'],
+    ['Space', '', runtimeT ? runtimeT('shortcutKeySelectTab') : 'Toggle selection'],
+    ['c', '', runtimeT ? runtimeT('shortcutKeyCopyUrl') : 'Copy focused link'],
+    ['x', '', runtimeT ? runtimeT('shortcutKeyCloseTab') : 'Close focused tab'],
+    ['z', '', runtimeT ? runtimeT('shortcutKeySleepTab') : 'Sleep focused tab'],
+    ['r', '', runtimeT ? runtimeT('shortcutKeyLeftDrawer') : 'Recently closed drawer'],
+    ['d', '', runtimeT ? runtimeT('shortcutKeyRightDrawer') : 'Watchlist & notes drawer'],
+    ['Esc', '', runtimeT ? runtimeT('shortcutKeyDismiss') : 'Close panel or clear focus'],
+    ['?', '', runtimeT ? runtimeT('shortcutKeyHelp') : 'Show this guide'],
+  ];
+  grid.innerHTML = rows.map(([k1, k2, desc]) => `
+    <div class="shortcuts-help-row">
+      <span class="shortcuts-help-keys">
+        <kbd>${k1}</kbd>${k2 ? `<kbd>${k2}</kbd>` : ''}
+      </span>
+      <span class="shortcuts-help-desc">${runtimeEscapeHtml ? runtimeEscapeHtml(desc) : desc}</span>
+    </div>`).join('');
+}
+
+function setShortcutsHelpOpen(nextOpen, { restoreFocus = false } = {}) {
+  const backdrop = document.getElementById('shortcutsHelpBackdrop');
+  const dialog = document.getElementById('shortcutsHelpDialog');
+  if (!backdrop || !dialog) return;
+  const shouldOpen = Boolean(nextOpen);
+  if (shouldOpen) {
+    shortcutsHelpFocusReturnEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    renderShortcutsHelpGrid();
+  }
+  shortcutsHelpOpen = shouldOpen;
+  backdrop.hidden = !shouldOpen;
+  dialog.hidden = !shouldOpen;
+  if (shouldOpen) {
+    dialog.focus({ preventScroll: true });
+    return;
+  }
+  if (restoreFocus) {
+    shortcutsHelpFocusReturnEl?.focus?.({ preventScroll: true });
+  }
+  shortcutsHelpFocusReturnEl = null;
+}
+
+let keyboardFocusedChipKey = '';
+let keyboardFocusedGroupId = '';
+
+function clearKeyboardElementFocus() {
+  keyboardFocusedChipKey = '';
+  keyboardFocusedGroupId = '';
+  document.querySelectorAll('.page-chip.is-kb-focused, .mission-card.is-kb-focused, .group-nav-button.is-kb-focused')
+    .forEach(el => el.classList.remove('is-kb-focused'));
+}
+
+function getVisibleKeyboardChips() {
+  return [...document.querySelectorAll('#openTabsMissions .page-chip[data-chip-sort-id]:not(.page-chip--collapsed)')];
+}
+
+function getVisibleKeyboardCards() {
+  return [...document.querySelectorAll('#openTabsMissions .mission-card')];
+}
+
+function applyKeyboardElementFocus(targetChip, targetCard = null) {
+  document.querySelectorAll('.page-chip.is-kb-focused, .mission-card.is-kb-focused, .group-nav-button.is-kb-focused')
+    .forEach(el => el.classList.remove('is-kb-focused'));
+
+  const card = targetChip ? targetChip.closest('.mission-card') : targetCard;
+  if (targetChip) {
+    keyboardFocusedChipKey = String(targetChip.dataset.chipSortId || '');
+    targetChip.classList.add('is-kb-focused');
+    targetChip.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'nearest', block: 'nearest' });
+  } else {
+    keyboardFocusedChipKey = '';
+  }
+
+  if (card) {
+    const groupId = String(card.dataset.groupId || '');
+    keyboardFocusedGroupId = groupId;
+    card.classList.add('is-kb-focused');
+    if (groupId) {
+      const navBtn = document.querySelector(`.group-nav-button[data-nav-kind="open-tabs"][data-group-id="${CSS.escape(groupId)}"]`);
+      navBtn?.classList.add('is-kb-focused');
+      navBtn?.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'nearest', inline: 'nearest', block: 'nearest' });
+    }
+    if (!targetChip) {
+      card.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
+    }
+  } else {
+    keyboardFocusedGroupId = '';
+  }
+}
+
+function resolveCurrentKeyboardChip() {
+  if (!keyboardFocusedChipKey) return null;
+  return document.querySelector(`#openTabsMissions .page-chip[data-chip-sort-id="${CSS.escape(keyboardFocusedChipKey)}"]`);
+}
+
+function moveKeyboardChipSelection(delta) {
+  const chips = getVisibleKeyboardChips();
+  if (!chips.length) return;
+  const current = resolveCurrentKeyboardChip();
+  let nextIdx = delta > 0 ? 0 : chips.length - 1;
+  if (current) {
+    const idx = chips.indexOf(current);
+    if (idx !== -1) {
+      nextIdx = (idx + delta + chips.length) % chips.length;
+    }
+  }
+  applyKeyboardElementFocus(chips[nextIdx]);
+}
+
+function moveKeyboardGroupSelection(delta) {
+  const cards = getVisibleKeyboardCards();
+  if (!cards.length) return;
+  const currentChip = resolveCurrentKeyboardChip();
+  const currentCard = currentChip
+    ? currentChip.closest('.mission-card')
+    : (keyboardFocusedGroupId
+      ? document.querySelector(`#openTabsMissions .mission-card[data-group-id="${CSS.escape(keyboardFocusedGroupId)}"]`)
+      : null);
+  let nextIdx = delta > 0 ? 0 : cards.length - 1;
+  if (currentCard) {
+    const idx = cards.indexOf(currentCard);
+    if (idx !== -1) {
+      nextIdx = (idx + delta + cards.length) % cards.length;
+    }
+  }
+  const targetCard = cards[nextIdx];
+  const firstChip = targetCard?.querySelector('.page-chip[data-chip-sort-id]:not(.page-chip--collapsed)') || null;
+  applyKeyboardElementFocus(firstChip, targetCard);
+}
 
 document.addEventListener('pointerdown', (e) => {
   if (!groupRenameEditorState) return;
@@ -7002,8 +9156,18 @@ document.addEventListener('pointerdown', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && shortcutsHelpOpen) {
+    setShortcutsHelpOpen(false, { restoreFocus: true });
+    return;
+  }
+
   if (e.key === 'Escape' && themeMenuOpen) {
     setThemeMenuOpen(false, { restoreFocus: true });
+    return;
+  }
+
+  if (e.key === 'Escape' && leftDrawerOpen) {
+    if (typeof setLeftDrawerOpen === 'function') setLeftDrawerOpen(false, { restoreFocus: true });
     return;
   }
 
@@ -7020,7 +9184,122 @@ document.addEventListener('keydown', (e) => {
   }
 
   if (e.key === 'Escape' && deferredPanelOpen) {
-    setDeferredPanelOpen(false);
+    setDeferredPanelOpen(false, { restoreFocus: true });
+    return;
+  }
+
+  if (e.key === 'Escape' && (keyboardFocusedChipKey || keyboardFocusedGroupId)) {
+    clearKeyboardElementFocus();
+    return;
+  }
+
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+    const searchInput = getSearchSuggestionsInput();
+    if (searchInput && !searchInput.closest('[hidden]')) {
+      e.preventDefault();
+      searchInput.focus({ preventScroll: true });
+      searchInput.select?.();
+    }
+    return;
+  }
+
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const activeEl = document.activeElement;
+  const isEditable = Boolean(
+    activeEl && (
+      activeEl.isContentEditable ||
+      ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName)
+    )
+  );
+  if (e.key === '?' && !isEditable && !themeMenuOpen && !deferredPanelOpen && !leftDrawerOpen && !tabPickerOpen && !shortcutEditorState?.open) {
+    e.preventDefault();
+    setShortcutsHelpOpen(!shortcutsHelpOpen);
+    return;
+  }
+  if (isEditable || themeMenuOpen || deferredPanelOpen || leftDrawerOpen || tabPickerOpen || shortcutEditorState?.open || shortcutsHelpOpen) {
+    return;
+  }
+  if (document.body.classList.contains('showing-saved-tabs-page')) return;
+
+  if (e.key === 'j' || e.key === 'ArrowDown') {
+    e.preventDefault();
+    moveKeyboardChipSelection(1);
+    return;
+  }
+  if (e.key === 'k' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    moveKeyboardChipSelection(-1);
+    return;
+  }
+  if (e.key === ']') {
+    e.preventDefault();
+    moveKeyboardGroupSelection(1);
+    return;
+  }
+  if (e.key === '[') {
+    e.preventDefault();
+    moveKeyboardGroupSelection(-1);
+    return;
+  }
+  if (e.key === 'r' || e.key === 'R') {
+    if (typeof setLeftDrawerOpen === 'function') {
+      e.preventDefault();
+      setLeftDrawerOpen(true);
+    }
+    return;
+  }
+  if (e.key === 'd' || e.key === 'D') {
+    e.preventDefault();
+    setDeferredPanelOpen(true);
+    return;
+  }
+
+  const chip = resolveCurrentKeyboardChip();
+  if (!chip) return;
+
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    const tabUrl = chip.dataset.tabUrl || '';
+    const tabId = chip.dataset.tabId || '';
+    if (tabUrl || tabId) void focusTab(tabUrl, tabId);
+    return;
+  }
+  if (e.key === ' ') {
+    e.preventDefault();
+    const key = String(chip.dataset.chipSortId || '');
+    if (key) togglePageChipSelection(key);
+    return;
+  }
+  if (e.key === 'x' || e.key === 'Delete' || e.key === 'Backspace') {
+    e.preventDefault();
+    const chips = getVisibleKeyboardChips();
+    const curIdx = chips.indexOf(chip);
+    const nextChip = chips[curIdx + 1] || chips[curIdx - 1] || null;
+    const nextKey = nextChip ? String(nextChip.dataset.chipSortId || '') : '';
+    const closeBtn = chip.querySelector('[data-action="close-single-tab"]');
+    if (closeBtn) {
+      closeBtn.click();
+      keyboardFocusedChipKey = nextKey;
+      if (nextChip) applyKeyboardElementFocus(nextChip);
+    }
+    return;
+  }
+  if (e.key === 'c') {
+    const tabUrl = chip.dataset.tabUrl || '';
+    if (tabUrl && navigator.clipboard?.writeText) {
+      e.preventDefault();
+      void navigator.clipboard.writeText(tabUrl).then(() => {
+        showToast(runtimeT ? runtimeT('toastUrlCopied') : 'Link copied');
+      }).catch(() => {});
+    }
+    return;
+  }
+  if (e.key === 'z') {
+    const discardBtn = chip.querySelector('[data-action="discard-tab"]');
+    if (discardBtn) {
+      e.preventDefault();
+      discardBtn.click();
+    }
   }
 });
 
@@ -7228,7 +9507,7 @@ function syncPageChipBatchBar() {
   if (count === 0) {
     section.classList.remove('has-chip-selection');
     if (bar) bar.remove();
-    titleEl.textContent = runtimeT ? runtimeT('openTabsSectionTitle') : 'Open tabs';
+    syncOpenTabsScopeUi();
     countEl.style.display = '';
     return;
   }
@@ -7675,6 +9954,15 @@ document.addEventListener('click', (e) => {
   }
 });
 
+let sliderStoragePersistTimer = 0;
+
+function scheduleSliderThemeStorageWrite() {
+  clearTimeout(sliderStoragePersistTimer);
+  sliderStoragePersistTimer = setTimeout(() => {
+    void chrome.storage.local.set({ [THEME_PREFERENCES_KEY]: themePreferences }).catch(() => {});
+  }, 120);
+}
+
 // ---- Archive search — filter archived items as user types ----
 document.addEventListener('input', async (e) => {
   const customSearchUrlInput = e.target.closest('[data-action="change-custom-search-url"]');
@@ -7712,7 +10000,7 @@ document.addEventListener('input', async (e) => {
     applyThemePreferences();
     const valueEl = document.getElementById('themeTransparencyValue');
     if (valueEl) valueEl.textContent = `${themePreferences.surfaceOpacity}%`;
-    await chrome.storage.local.set({ [THEME_PREFERENCES_KEY]: themePreferences });
+    scheduleSliderThemeStorageWrite();
     return;
   }
 
@@ -7724,7 +10012,7 @@ document.addEventListener('input', async (e) => {
     applyThemePreferences();
     const valueEl = document.getElementById('themeUiScaleValue');
     if (valueEl) valueEl.textContent = `${themePreferences.uiScale}%`;
-    await chrome.storage.local.set({ [THEME_PREFERENCES_KEY]: themePreferences });
+    scheduleSliderThemeStorageWrite();
     return;
   }
 
@@ -7736,7 +10024,7 @@ document.addEventListener('input', async (e) => {
     applyThemePreferences();
     const valueEl = document.getElementById('themeShortcutScaleValue');
     if (valueEl) valueEl.textContent = `${themePreferences.shortcutScale}%`;
-    await chrome.storage.local.set({ [THEME_PREFERENCES_KEY]: themePreferences });
+    scheduleSliderThemeStorageWrite();
     return;
   }
 
@@ -7774,6 +10062,21 @@ document.addEventListener('input', async (e) => {
   const todoEditorInput = e.target.closest('[data-action="update-todo-editor-field"]');
   if (todoEditorInput) {
     setTodoEditorField(todoEditorInput.dataset.field || '', todoEditorInput.value || '');
+    return;
+  }
+
+  if (e.target.id === 'deskScratchpadInput') {
+    if (typeof scheduleSaveDeskScratchpad === 'function') {
+      scheduleSaveDeskScratchpad(e.target.value || '');
+    }
+    return;
+  }
+
+  if (e.target.id === 'recentlyClosedSearchInput') {
+    recentlyClosedSearchQuery = e.target.value || '';
+    if (typeof renderRecentlyClosedPanel === 'function') {
+      await renderRecentlyClosedPanel();
+    }
     return;
   }
 
@@ -7860,6 +10163,21 @@ document.addEventListener('submit', async (e) => {
     return;
   }
 
+  if (e.target.id === 'readingListAddForm') {
+    e.preventDefault();
+    const input = document.getElementById('readingListUrlInput');
+    const url = input?.value?.trim() || '';
+    if (!url || typeof addReadingListEntry !== 'function') return;
+    try {
+      await addReadingListEntry(url);
+      if (input) input.value = '';
+      readingListAddOpen = false;
+      await renderReadingListPanel();
+      showToast(runtimeT ? runtimeT('toastReadingListAdded') : 'Added to reading list');
+    } catch { /* ignore invalid url */ }
+    return;
+  }
+
   if (e.target.matches('.todo-editor-form')) {
     e.preventDefault();
     await submitTodoEditor();
@@ -7915,34 +10233,37 @@ function injectDynamicAnimationStyles() {
   const STAGGER_INCREMENT = 0.05; // 50ms between each element
 
   // Active section mission cards - start at 0.25s, stagger first 10, then cap
-  for (let i = 1; i <= 50; i++) {
-    const delay = i <= MAX_STAGGER_COUNT 
-      ? 0.25 + (i - 1) * STAGGER_INCREMENT
-      : 0.25 + (MAX_STAGGER_COUNT - 1) * STAGGER_INCREMENT;
+  for (let i = 1; i <= MAX_STAGGER_COUNT; i++) {
+    const delay = 0.25 + (i - 1) * STAGGER_INCREMENT;
     rules.push(
       `body.${ENTRY_ANIMATIONS_CLASS} .active-section .missions .mission-card:nth-child(${i}) { animation: fadeUp 0.4s ease ${delay.toFixed(2)}s both; }`
     );
   }
+  rules.push(
+    `body.${ENTRY_ANIMATIONS_CLASS} .active-section .missions .mission-card:nth-child(n + ${MAX_STAGGER_COUNT + 1}) { animation: fadeUp 0.4s ease ${(0.25 + (MAX_STAGGER_COUNT - 1) * STAGGER_INCREMENT).toFixed(2)}s both; }`
+  );
 
   // Abandoned section mission cards - start at 0.5s, stagger first 10, then cap
-  for (let i = 1; i <= 50; i++) {
-    const delay = i <= MAX_STAGGER_COUNT 
-      ? 0.5 + (i - 1) * STAGGER_INCREMENT
-      : 0.5 + (MAX_STAGGER_COUNT - 1) * STAGGER_INCREMENT;
+  for (let i = 1; i <= MAX_STAGGER_COUNT; i++) {
+    const delay = 0.5 + (i - 1) * STAGGER_INCREMENT;
     rules.push(
       `body.${ENTRY_ANIMATIONS_CLASS} .abandoned-section .missions .mission-card:nth-child(${i}) { animation: fadeUp 0.4s ease ${delay.toFixed(2)}s both; }`
     );
   }
+  rules.push(
+    `body.${ENTRY_ANIMATIONS_CLASS} .abandoned-section .missions .mission-card:nth-child(n + ${MAX_STAGGER_COUNT + 1}) { animation: fadeUp 0.4s ease ${(0.5 + (MAX_STAGGER_COUNT - 1) * STAGGER_INCREMENT).toFixed(2)}s both; }`
+  );
 
   // Deferred list items - stagger first 10, then cap at 0.5s
-  for (let i = 1; i <= 50; i++) {
-    const delay = i <= MAX_STAGGER_COUNT 
-      ? i * STAGGER_INCREMENT
-      : MAX_STAGGER_COUNT * STAGGER_INCREMENT;
+  for (let i = 1; i <= MAX_STAGGER_COUNT; i++) {
+    const delay = i * STAGGER_INCREMENT;
     rules.push(
       `.deferred-list .deferred-item:nth-child(${i}) { animation-delay: ${delay.toFixed(2)}s; }`
     );
   }
+  rules.push(
+    `.deferred-list .deferred-item:nth-child(n + ${MAX_STAGGER_COUNT + 1}) { animation-delay: ${(MAX_STAGGER_COUNT * STAGGER_INCREMENT).toFixed(2)}s; }`
+  );
 
   styleEl.textContent = rules.join('\n');
   document.head.appendChild(styleEl);
@@ -7950,56 +10271,27 @@ function injectDynamicAnimationStyles() {
 
 /**
  * setupImageErrorHandlers()
- * 
- * Attaches error handlers to all favicon images after DOM update.
- * This replaces inline onerror attributes to comply with CSP.
+ *
+ * Delegated capture-phase error fallback lives globally in ui-helpers.js.
  */
 function setupImageErrorHandlers() {
-  // Handle chip favicons
-  document.querySelectorAll('.chip-favicon[data-fallback-url]').forEach(img => {
-    if (!img.dataset.errorHandlerAttached) {
-      img.addEventListener('error', function() {
-        const fallbackUrl = this.dataset.fallbackUrl;
-        if (fallbackUrl && this.dataset.fallbackApplied !== 'true') {
-          this.dataset.fallbackApplied = 'true';
-          this.src = fallbackUrl;
-          return;
-        }
-        this.style.display = 'none';
-        const sibling = this.nextElementSibling;
-        if (sibling && sibling.classList.contains('chip-favicon-fallback')) {
-          sibling.style.display = '';
-        }
-      });
-      img.dataset.errorHandlerAttached = 'true';
-    }
-  });
-
-  // Handle group nav icons
-  document.querySelectorAll('.group-nav-icon[data-fallback-src]').forEach(img => {
-    if (!img.dataset.errorHandlerAttached) {
-      img.addEventListener('error', function() {
-        const fallbackSrc = this.dataset.fallbackSrc;
-        if (fallbackSrc && this.dataset.fallbackApplied !== 'true') {
-          this.dataset.fallbackApplied = 'true';
-          this.src = fallbackSrc;
-          return;
-        }
-        this.style.display = 'none';
-        const sibling = this.nextElementSibling;
-        if (sibling && sibling.classList.contains('group-nav-fallback')) {
-          sibling.style.display = '';
-        }
-      });
-      img.dataset.errorHandlerAttached = 'true';
-    }
-  });
+  // Handled globally by document-level capture listener in ui-helpers.js.
 }
 
 async function initializeDashboardRuntime() {
   injectDynamicAnimationStyles();
   primeEntryAnimations();
-  const currentTab = await resolveCurrentDashboardTab();
+  const [currentTab] = await Promise.all([
+    resolveCurrentDashboardTab(),
+    loadThemePreferences(),
+    loadOpenTabsScope(),
+    loadImportedChromeGroupMeta(),
+    (async () => {
+      if (typeof loadChromeTabGroupsSetting === 'function') {
+        chromeTabGroupsEnabled = await loadChromeTabGroupsSetting();
+      }
+    })(),
+  ]);
   currentDashboardTabId = currentTab?.id ?? null;
   currentDashboardWindowId = currentTab?.windowId ?? null;
   dashboardStartupTabChangeIgnoreUntil = Date.now() + 2000;
@@ -8007,8 +10299,11 @@ async function initializeDashboardRuntime() {
     window.__suppressAutoRefreshUntil || 0,
     Date.now() + 2000
   );
-  await loadThemePreferences();
   syncSearchPlaceholder();
+  subscribeBookmarkChanges();
+  if (typeof themePreferences === 'undefined' || themePreferences.recentVisitsEnabled !== false) {
+    renderRecentVisitsSkeleton();
+  }
   globalThis.TabHarborWallpaperRuntime?.init();
   sleepControlEnabled = (typeof themePreferences !== 'undefined' && themePreferences.sleepControlEnabled === true);
 
@@ -8029,14 +10324,15 @@ async function initializeDashboardRuntime() {
       }
     }, { passive: false });
   }
-  if (typeof loadChromeTabGroupsSetting === 'function') {
-    chromeTabGroupsEnabled = await loadChromeTabGroupsSetting();
-  }
-  await loadImportedChromeGroupMeta();
+
   ensureSessionGroupTabReplacementSubscription();
+  const rightRailStartupPromise = Promise.all([
+    (async () => { await renderRecentVisits(); })(),
+    (async () => { await renderBookmarksPanel(); })(),
+  ]);
+
   if (chromeTabGroupsEnabled) {
     await fetchOpenTabs();
-    const realTabs = getRealTabs();
     await loadSessionGroups(getOpenTabIdsForSessionPruning());
     if (shouldImportChromeGroupsIntoSessionState()) {
       const importedCount = await importChromeNativeGroupsIntoSessionGroups();
@@ -8045,7 +10341,10 @@ async function initializeDashboardRuntime() {
   }
   ensureChromeTabGroupsSubscription();
   disableChromeTabGroupsImportModeForLocalEdits();
-  await renderDashboard();
+  await Promise.all([
+    renderDashboard(),
+    rightRailStartupPromise,
+  ]);
   await collapseChromeGroupsForCurrentTabHarborTab();
   updateBackToTopVisibility();
 
@@ -8105,6 +10404,25 @@ function setupTabChangeListener() {
   const DEBUG = false;
   if (DEBUG) console.log('[tab-harbor] Setting up tab change listener');
 
+  if (chrome?.storage?.onChanged?.addListener) {
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName && areaName !== 'local') return;
+      if (Object.prototype.hasOwnProperty.call(changes, 'recentlyClosedTabs')) {
+        if (typeof renderRecentlyClosedPanel === 'function') {
+          void renderRecentlyClosedPanel();
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(changes, 'deskScratchpad')) {
+        const scratchEl = document.getElementById('deskScratchpadInput');
+        if (scratchEl && document.activeElement !== scratchEl) {
+          scratchEl.value = typeof changes.deskScratchpad.newValue === 'string'
+            ? changes.deskScratchpad.newValue
+            : '';
+        }
+      }
+    });
+  }
+
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (DEBUG) console.log('[tab-harbor] Received message:', message);
 
@@ -8147,9 +10465,91 @@ function setupTabChangeListener() {
   });
 }
 
+function setupGroupNavFloatingTooltip() {
+  if (typeof document === 'undefined' || document.__tabHarborGroupNavTooltipBound) return;
+  document.__tabHarborGroupNavTooltipBound = true;
+
+  let tooltipEl = null;
+  let activeButton = null;
+
+  const ensureTooltipEl = () => {
+    if (tooltipEl && tooltipEl.isConnected) return tooltipEl;
+    tooltipEl = document.getElementById('groupNavFloatingTooltip');
+    if (!tooltipEl) {
+      tooltipEl = document.createElement('div');
+      tooltipEl.id = 'groupNavFloatingTooltip';
+      tooltipEl.className = 'group-nav-floating-tooltip';
+      tooltipEl.setAttribute('role', 'tooltip');
+      tooltipEl.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(tooltipEl);
+    }
+    return tooltipEl;
+  };
+
+  const hideTooltip = () => {
+    activeButton = null;
+    if (!tooltipEl) return;
+    tooltipEl.classList.remove('is-visible');
+    tooltipEl.setAttribute('aria-hidden', 'true');
+  };
+
+  const showForButton = button => {
+    if (!button || button.classList.contains('is-dragging') || draggedGroupId) {
+      hideTooltip();
+      return;
+    }
+    const text = String(button.dataset.tooltip || '').trim();
+    if (!text) {
+      hideTooltip();
+      return;
+    }
+    activeButton = button;
+    const el = ensureTooltipEl();
+    el.textContent = text;
+    const rect = button.getBoundingClientRect();
+    el.style.top = `${Math.round(rect.bottom + 8)}px`;
+    const center = Math.round(rect.left + rect.width / 2);
+    el.style.left = `${Math.max(48, Math.min(center, window.innerWidth - 48))}px`;
+    el.classList.add('is-visible');
+    el.setAttribute('aria-hidden', 'false');
+  };
+
+  document.addEventListener('pointerover', event => {
+    const button = event.target?.closest?.('.group-nav-list .group-nav-button[data-tooltip]');
+    if (!button) return;
+    showForButton(button);
+  }, { passive: true });
+
+  document.addEventListener('pointerout', event => {
+    if (!activeButton) return;
+    const related = event.relatedTarget;
+    if (related && activeButton.contains(related)) return;
+    if (event.target?.closest?.('.group-nav-list .group-nav-button') === activeButton) {
+      hideTooltip();
+    }
+  }, { passive: true });
+
+  document.addEventListener('focusin', event => {
+    const button = event.target?.closest?.('.group-nav-list .group-nav-button[data-tooltip]');
+    if (button && button.matches(':focus-visible')) {
+      showForButton(button);
+    }
+  });
+
+  document.addEventListener('focusout', event => {
+    if (activeButton && event.target === activeButton) {
+      hideTooltip();
+    }
+  });
+
+  document.addEventListener('pointerdown', hideTooltip, { capture: true, passive: true });
+  window.addEventListener('scroll', hideTooltip, { passive: true });
+}
+
 function mountDashboardRuntime() {
   if (!window.__tabHarborRuntimeMounted) {
     document.addEventListener('pointerdown', disableEntryAnimations, { capture: true, passive: true });
+    setupGroupNavFloatingTooltip();
     window.addEventListener('scroll', updateBackToTopVisibility, { passive: true });
     // Any chrome.* call after the extension reloaded throws; a rejected promise
     // from a user action would otherwise leave the page as a silent zombie.
@@ -8159,11 +10559,13 @@ function mountDashboardRuntime() {
     window.addEventListener('focus', () => {
       void collapseChromeGroupsForCurrentTabHarborTab();
       focusSearchFieldOnForeground();
+      scheduleRecentVisitsRefresh();
     });
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
         void collapseChromeGroupsForCurrentTabHarborTab();
         focusSearchFieldOnForeground();
+        scheduleRecentVisitsRefresh();
       }
     });
     window.__tabHarborRuntimeMounted = true;
@@ -8178,9 +10580,9 @@ globalThis.TabHarborDashboardRuntime = {
   getTabSessionPickerContext,
   getOpenTabs: () => openTabs,
   renderDashboard,
-  renderWorkspacePageSwitch,
   renderWorkspaceThemeTools,
   syncWorkspaceTopNavMarkup,
+  suppressNavAnimations,
   restoreSavedTabToBrowser,
   restoreSavedTabSession,
   saveCurrentWindowTabSession,

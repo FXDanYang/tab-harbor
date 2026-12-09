@@ -1,8 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN" translate="no">
 
 <head>
   <meta charset="UTF-8">
+  <meta http-equiv="Content-Language" content="zh-CN">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Tab Harbor</title>
 
@@ -20,10 +21,9 @@
   <script src="focus-redirect.js"></script>
 
   <!-- Fetch optional fonts without blocking startup; app.js enables them after mount. -->
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link
-    href="https://fonts.googleapis.com/css2?family=Libre+Caslon+Display&family=Public+Sans:wght@400;500;600;700&display=swap"
-    rel="stylesheet" media="print" id="optionalFonts">
+  <link rel="stylesheet" href="fonts.css">
+  <link rel="preload" href="fonts/public-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/libre-caslon-display-400.woff2" as="font" type="font/woff2" crossorigin>
 
   <link rel="stylesheet" href="style.css">
 </head>
@@ -31,7 +31,7 @@
 <body>
   <div class="container">
 
-    <div class="group-nav group-nav-wide" id="workspaceTopNav" style="display:none"></div>
+    <div class="group-nav group-nav-wide" id="workspaceTopNav"></div>
 
     <main class="workspace-page is-active" id="homePage" data-workspace-page="home">
 
@@ -44,7 +44,11 @@
       <!-- LEFT COLUMN: Open tabs -->
       <div class="active-section" id="openTabsSection" style="display:none">
         <div class="section-header">
-          <h2 id="openTabsSectionTitle">Right now</h2>
+          <button class="section-scope-toggle" id="openTabsScopeToggle" type="button"
+                  data-action="toggle-open-tabs-scope" aria-pressed="false"
+                  title="Show tabs from all windows">
+            <span id="openTabsSectionTitle">Current window tabs</span>
+          </button>
           <div class="section-line"></div>
           <div class="section-count" id="openTabsSectionCount"></div>
         </div>
@@ -60,7 +64,7 @@
             <!-- "Friday, April 4, 2026" — written by getDateDisplay() in app.js -->
             <div class="date" id="dateDisplay"></div>
           </div>
-          <div class="hitokoto" id="hitokoto" style="display:none" aria-live="polite" role="note">
+          <div class="hitokoto" id="hitokoto" aria-live="polite" role="note">
             <span class="hitokoto-text" id="hitokotoText"></span>
             <span class="hitokoto-from" id="hitokotoFrom"></span>
           </div>
@@ -76,6 +80,9 @@
                 placeholder="Search with your default engine..." autocomplete="off" spellcheck="false"
                 aria-controls="headerSearchSuggestions" aria-expanded="false"
                 aria-describedby="headerSearchSuggestionsHint" autofocus>
+              <button class="header-search-clear" id="headerSearchClear" type="button"
+                data-action="clear-header-search" aria-label="Clear search" data-i18n-aria-label="clearBookmarkSearch" hidden>×</button>
+              <kbd class="header-search-kbd" id="headerSearchKbd" aria-hidden="true">/</kbd>
               <span class="header-search-hint" id="headerSearchSuggestionsHint" aria-hidden="true"></span>
             </div>
             <div class="header-search-suggestions" id="headerSearchSuggestions" hidden role="listbox"
@@ -83,6 +90,30 @@
           </form>
           <section class="quick-tabs" id="quickTabsSection">
             <div class="quick-tabs-grid" id="quickTabsList"></div>
+          </section>
+          <section class="recent-visits" id="recentVisitsSection" hidden>
+            <div class="recent-visits-head">
+              <span class="recent-visits-title" id="recentVisitsTitle" data-i18n="recentVisitsTitle">Recent</span>
+              <div class="section-line"></div>
+            </div>
+            <div class="recent-visits-grid" id="recentVisitsGrid" role="list"></div>
+          </section>
+          <section class="bookmarks-panel" id="bookmarksPanel" hidden>
+            <div class="bookmarks-head">
+              <span class="bookmarks-title" id="bookmarksTitle" data-i18n="bookmarksTitle">Bookmarks</span>
+              <div class="bookmarks-search">
+              <svg class="bookmarks-search-icon" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"
+                stroke-width="1.8" stroke="currentColor" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round"
+                  d="m21 21-4.35-4.35m1.85-5.15a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z" />
+              </svg>
+              <input class="bookmarks-search-input" id="bookmarksSearchInput" type="search"
+                placeholder="Search bookmarks" autocomplete="off" spellcheck="false" aria-label="Search bookmarks">
+                <button class="bookmarks-search-clear" id="bookmarksSearchClear" type="button"
+                  data-action="clear-bookmark-search" aria-label="Clear search" hidden>×</button>
+              </div>
+            </div>
+            <div class="bookmarks-list" id="bookmarksList" role="list"></div>
           </section>
         </div>
       </header>
@@ -100,28 +131,14 @@
         </div>
       </div>
       <div class="last-refresh">
+        <button class="footer-shortcuts-trigger" id="keyboardShortcutsTrigger" type="button"
+          data-action="toggle-shortcuts-help" aria-label="Keyboard shortcuts" data-i18n-aria-label="shortcutsHelpTitle"
+          data-tooltip="Keyboard shortcuts (?)" data-i18n-tooltip="shortcutsHelpTooltip">?</button>
         <span class="footer-credit"><a class="footer-credit-link" href="https://github.com/V-IOLE-T/tab-harbor"
             target="_top">Tab Harbor</a> by <a class="footer-credit-link" href="https://github.com/V-IOLE-T"
             target="_top">OO</a></span>
       </div>
     </footer>
-    </main>
-
-    <main class="workspace-page" id="savedTabsPage" data-workspace-page="saved-tabs" hidden>
-      <div class="dashboard-columns saved-tabs-columns">
-        <section class="active-section saved-sessions-section">
-          <div class="section-header">
-            <h2>Saved sessions</h2>
-            <div class="section-line"></div>
-            <div class="section-count" id="savedSessionsCount"></div>
-          </div>
-          <div class="saved-sessions-list" id="savedSessionsList"></div>
-          <div class="saved-sessions-empty" id="savedSessionsEmpty" hidden>
-            No saved sessions yet. Save a window when you want the memory back without losing the trail.
-          </div>
-        </section>
-        <div class="page-header saved-tabs-header-spacer" aria-hidden="true"></div>
-      </div>
     </main>
 
     <div class="drawer-trigger-stack" id="drawerTriggerStack">
@@ -141,15 +158,65 @@
 
     <div class="deferred-overlay" id="deferredOverlay" hidden></div>
 
-    <!-- RIGHT COLUMN: Drawer -->
+    <!-- RIGHT COLUMN: Desk Drawer (Reading list + Scratchpad + Todos) -->
     <aside class="deferred-column" id="drawerColumn" style="display:none" aria-hidden="true" role="dialog"
       aria-modal="false" aria-label="Todos" tabindex="-1">
       <div class="deferred-shell">
+        <div class="drawer-view-switch" id="deskDrawerTabs" role="tablist" aria-label="Desk drawer panels">
+          <button class="drawer-view-tab" id="deskReadingTab" type="button" role="tab" aria-selected="false"
+            aria-controls="readingListPanel" data-action="switch-drawer-view" data-view="readingList"
+            data-i18n="deskTabReadingList">Reading list</button>
+          <button class="drawer-view-tab is-active" id="deskTodosTab" type="button" role="tab" aria-selected="true"
+            aria-controls="todoPanel" data-action="switch-drawer-view" data-view="todos"
+            data-i18n="deskTabNotesTodos">Notes &amp; Todos</button>
+        </div>
+
+        <section class="drawer-panel" id="readingListPanel" role="tabpanel" aria-labelledby="deskReadingTab" tabindex="-1" hidden>
+          <div class="section-header deferred-header reading-list-header">
+            <div class="drawer-title-switch">
+              <button class="drawer-title-btn is-active" type="button" data-i18n="readingListTitle">Reading list</button>
+            </div>
+            <div class="section-line"></div>
+            <div class="section-count" id="readingListCount">0</div>
+            <div class="drawer-header-actions">
+              <button class="drawer-icon-btn" id="readingListSaveWindowBtn" type="button" data-action="save-current-window-session-drawer"
+                aria-label="Save open tabs to watchlist" data-tooltip="Save open tabs to watchlist"
+                data-i18n-aria-label="watchGroupSaveCurrentBtn" data-i18n-tooltip="watchGroupSaveCurrentBtn">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.8"
+                  stroke="currentColor" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round"
+                    d="M17.593 3.322c1.1.128 1.907 1.077 1.907 2.185V21L12 17.25 4.5 21V5.507c0-1.108.806-2.057 1.907-2.185a48.507 48.507 0 0 1 11.186 0Z" />
+                </svg>
+              </button>
+              <button class="drawer-icon-btn" id="readingListAddBtn" type="button" data-action="toggle-reading-list-add"
+                aria-label="Add to reading list" data-tooltip="Add to reading list" aria-expanded="false">+</button>
+              <button class="drawer-icon-btn" type="button" data-action="close-drawer" aria-label="Close right drawer">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2"
+                  stroke="currentColor">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <form class="reading-list-add-form" id="readingListAddForm" data-action="submit-reading-list-add" hidden>
+            <input type="url" class="archive-search reading-list-url-input" id="readingListUrlInput"
+              placeholder="Paste URL to save for reading..." aria-label="Reading list URL" autocomplete="off">
+            <div class="reading-list-add-actions">
+              <button class="theme-menu-action" type="submit" data-i18n="saveButton">Save</button>
+            </div>
+          </form>
+
+          <div class="watch-groups-section" id="savedWatchGroupsWrap" hidden></div>
+          <div class="reading-list-items" id="readingListItems"></div>
+          <div class="deferred-empty" id="readingListEmpty" style="display:none" data-i18n="readingListEmpty">No saved groups or reading items yet.</div>
+        </section>
+
         <section class="drawer-panel is-active" id="todoPanel" role="tabpanel" aria-label="Todos" tabindex="-1">
           <div class="section-header deferred-header todo-header">
             <div class="drawer-title-switch">
               <button class="drawer-title-btn is-active" type="button" role="tab" aria-selected="true"
-                aria-controls="todoPanel" data-view="todos">Todos</button>
+                aria-controls="todoPanel" data-view="todos" data-i18n="deskTabNotesTodos">Notes &amp; Todos</button>
             </div>
             <div class="section-line"></div>
             <div class="section-count" id="todoCount">0</div>
@@ -171,6 +238,20 @@
                 </svg>
               </button>
             </div>
+          </div>
+
+          <div class="desk-scratchpad-wrap" id="deskScratchpadWrap">
+            <div class="desk-scratchpad-head">
+              <label class="desk-scratchpad-label" for="deskScratchpadInput" data-i18n="deskScratchpadLabel">Quick note</label>
+              <div class="desk-scratchpad-tools">
+                <span class="desk-scratchpad-status" id="deskScratchpadStatus" aria-live="polite"></span>
+                <button class="desk-scratchpad-copy" id="deskScratchpadCopyBtn" type="button"
+                  data-action="copy-desk-scratchpad" data-i18n="copyButton" hidden>Copy</button>
+              </div>
+            </div>
+            <textarea class="desk-scratchpad-input" id="deskScratchpadInput" rows="4"
+              placeholder="Jot down a thought, snippet, or temporary link..."
+              data-i18n-placeholder="deskScratchpadPlaceholder"></textarea>
           </div>
 
           <div class="todo-search-wrap" id="todoSearchWrap" style="display:none">
@@ -205,19 +286,97 @@
       </div>
     </aside>
 
+    <!-- LEFT TRIGGER & DRAWER: Recently closed tabs -->
+    <div class="left-drawer-trigger-stack" id="leftDrawerTriggerStack">
+      <button class="left-drawer-trigger" id="recentlyClosedTrigger" type="button" data-action="toggle-left-drawer"
+        aria-expanded="false" aria-controls="recentlyClosedColumn" aria-label="Recently closed"
+        data-tooltip="Recently closed">
+        <svg class="deferred-trigger-icon" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"
+          stroke-width="1.85" stroke="currentColor" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6l4 2.25m5-2.25a9 9 0 1 1-2.64-6.36" />
+          <path stroke-linecap="round" stroke-linejoin="round" d="M21 3.75v4.5h-4.5" />
+        </svg>
+      </button>
+    </div>
+
+    <div class="left-drawer-overlay" id="leftDrawerOverlay" hidden></div>
+
+    <aside class="left-drawer-column" id="recentlyClosedColumn" style="display:none" aria-hidden="true" role="dialog"
+      aria-modal="false" aria-label="Recently closed" tabindex="-1">
+      <div class="left-drawer-shell">
+        <div class="section-header deferred-header left-drawer-header">
+          <div class="drawer-title-switch">
+            <button class="drawer-title-btn is-active" type="button" data-i18n="recentlyClosedTitle">Recently closed</button>
+          </div>
+          <div class="section-line"></div>
+          <div class="section-count" id="recentlyClosedCount">0</div>
+          <div class="drawer-header-actions">
+            <button class="drawer-icon-btn" id="recentlyClosedSearchToggle" type="button"
+              data-action="toggle-recently-closed-search" aria-label="Search recently closed" aria-expanded="false"
+              aria-controls="recentlyClosedSearchWrap">
+              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2"
+                stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round"
+                  d="m21 21-4.35-4.35m1.6-5.4a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z" />
+              </svg>
+            </button>
+            <button class="drawer-icon-btn" id="clearRecentlyClosedBtn" type="button"
+              data-action="clear-recently-closed" aria-label="Clear history" data-tooltip="Clear history">
+              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.9"
+                stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round"
+                  d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" />
+              </svg>
+            </button>
+            <button class="drawer-icon-btn" type="button" data-action="close-left-drawer"
+              aria-label="Close left drawer">
+              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2"
+                stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="todo-search-wrap" id="recentlyClosedSearchWrap" hidden>
+          <input type="search" class="archive-search" id="recentlyClosedSearchInput"
+            placeholder="Filter recently closed tabs..." aria-label="Search recently closed">
+        </div>
+
+        <div class="recently-closed-list" id="recentlyClosedList"></div>
+        <div class="deferred-empty" id="recentlyClosedEmpty" style="display:none" data-i18n="recentlyClosedEmpty">No recently closed tabs yet.</div>
+      </div>
+    </aside>
+
   </div><!-- end .container -->
 
   <!-- ================================================================
      TOAST — floats above everything, used for action confirmations
      Hidden by default via CSS (opacity:0, translateY)
      ================================================================ -->
-  <div class="toast" id="toast">
+  <div class="toast" id="toast" role="status" aria-live="polite">
     <!-- Checkmark circle icon (Heroicons outline) -->
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
       <path stroke-linecap="round" stroke-linejoin="round"
         d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
     </svg>
     <span id="toastText"></span>
+    <button class="toast-action" id="toastAction" type="button" hidden></button>
+  </div>
+
+  <div class="shortcuts-help-backdrop" id="shortcutsHelpBackdrop" hidden></div>
+  <div class="shortcuts-help-dialog" id="shortcutsHelpDialog" hidden role="dialog" aria-modal="true"
+    aria-labelledby="shortcutsHelpHeading" tabindex="-1">
+    <div class="shortcuts-help-head">
+      <h2 class="shortcuts-help-title" id="shortcutsHelpHeading" data-i18n="shortcutsHelpTitle">Keyboard shortcuts</h2>
+      <button class="drawer-icon-btn" type="button" data-action="close-shortcuts-help"
+        aria-label="Close keyboard shortcuts" data-i18n-aria-label="closeButton">
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" />
+        </svg>
+      </button>
+    </div>
+    <div class="shortcuts-help-grid" id="shortcutsHelpGrid"></div>
   </div>
 
   <div class="shortcut-editor-backdrop" id="shortcutEditorBackdrop" hidden></div>
@@ -353,6 +512,10 @@
       <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 15.75 7.5-7.5 7.5 7.5" />
     </svg>
   </button>
+
+  <!-- Hover preview for a tab row. Positioned into the empty right rail by
+       dashboard-runtime.js; pointer-events stay off so it never traps the mouse. -->
+  <aside class="tab-preview-card" id="tabPreviewCard" role="tooltip" aria-hidden="true"></aside>
 
   <!-- Checked-in defaults + optional local overrides -->
   <script src="config.js"></script>

@@ -347,39 +347,30 @@ function detachSavedSessionTabToNewSession({
   }
 
   async function setWorkspacePage(page, { updateHash = true, render = true } = {}) {
-    sessionManagerPage = page === 'saved-tabs' ? 'saved-tabs' : 'home';
+    const requestedSaved = page === 'saved-tabs';
+    sessionManagerPage = 'home';
 
     document.querySelectorAll('[data-workspace-page]').forEach(panel => {
-      const isActive = panel.dataset.workspacePage === sessionManagerPage;
+      const isActive = panel.dataset.workspacePage === 'home';
       panel.classList.toggle('is-active', isActive);
       panel.hidden = !isActive;
     });
 
-    document.querySelectorAll('[data-action="switch-workspace-page"]').forEach(button => {
-      const isActive = button.dataset.page === sessionManagerPage;
-      button.classList.toggle('is-active', isActive);
-      button.setAttribute('aria-pressed', String(isActive));
-    });
+    document.body.classList.remove('showing-saved-tabs-page');
 
-    document.body.classList.toggle('showing-saved-tabs-page', sessionManagerPage === 'saved-tabs');
+    if (updateHash && globalScope.location && globalScope.location.hash !== '#home') {
+      globalScope.history?.replaceState?.(null, '', '#home');
+    }
 
-    if (updateHash) {
-      const nextHash = sessionManagerPage === 'saved-tabs' ? '#saved-tabs' : '#home';
-      if (globalScope.location && globalScope.location.hash !== nextHash) {
-        globalScope.history.replaceState(null, '', nextHash);
+    if (render) {
+      const runtime = getDashboardRuntime();
+      if (typeof runtime.renderDashboard === 'function') {
+        await runtime.renderDashboard();
       }
     }
 
-    if (!render) return;
-
-    if (sessionManagerPage === 'saved-tabs') {
-      await renderSavedTabsPage();
-      return;
-    }
-
-    const runtime = getDashboardRuntime();
-    if (typeof runtime.renderDashboard === 'function') {
-      await runtime.renderDashboard();
+    if (requestedSaved && typeof globalScope.openDrawerToWatchlist === 'function') {
+      await globalScope.openDrawerToWatchlist();
     }
   }
 
@@ -1157,20 +1148,10 @@ function detachSavedSessionTabToNewSession({
   }
 
   async function renderSavedTabsPage() {
-    await renderSavedSessionsList();
-    if (typeof setupImageErrorHandlers === 'function') setupImageErrorHandlers();
-    if (savedSessionRenameState?.shouldFocus) {
-      const focusId = String(savedSessionRenameState.sessionId || '');
-      requestAnimationFrame(() => {
-        const renameInput = document.querySelector(`[data-saved-session-rename-input="${CSS.escape(focusId)}"]`);
-        if (!renameInput) return;
-        renameInput.focus();
-        renameInput.select?.();
-        if (savedSessionRenameState && savedSessionRenameState.sessionId === focusId) {
-          savedSessionRenameState.shouldFocus = false;
-        }
-      });
+    if (typeof globalScope.renderReadingListPanel === 'function') {
+      await globalScope.renderReadingListPanel();
     }
+    if (typeof setupImageErrorHandlers === 'function') setupImageErrorHandlers();
   }
 
   async function saveCurrentWindowSession() {

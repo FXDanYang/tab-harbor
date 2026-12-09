@@ -224,6 +224,68 @@ async function updateBadge() {
   }
 }
 
+// ─── Recently closed tabs log ────────────────────────────────────────────────
+
+const RECENTLY_CLOSED_TABS_KEY = "recentlyClosedTabs";
+const MAX_RECENTLY_CLOSED_TABS = 40;
+const trackedTabSnapshots = new Map(); // tabId -> { url, title, favIconUrl, windowId }
+let closedTabsWriteQueue = Promise.resolve();
+
+function isRecordableClosedTabUrl(rawUrl = "") {
+  if (!rawUrl || !/^https?:|^file:/i.test(rawUrl)) return false;
+  const normalized = normalizeNewTabUrl(rawUrl);
+  return !getNewTabUrls().has(normalized);
+}
+
+function snapshotTabMetadata(tab) {
+  if (!tab || tab.id == null) return;
+  const url = String(tab.url || tab.pendingUrl || "");
+  if (!isRecordableClosedTabUrl(url)) {
+    trackedTabSnapshots.delete(tab.id);
+    return;
+  }
+  trackedTabSnapshots.set(tab.id, {
+    url,
+    title: String(tab.title || ""),
+    favIconUrl: String(tab.favIconUrl || ""),
+    windowId: tab.windowId ?? null,
+  });
+}
+
+async function seedTrackedTabSnapshots() {
+  if (typeof chrome?.tabs?.query !== "function") return;
+  try {
+    const tabs = await chrome.tabs.query({});
+    for (const tab of Array.isArray(tabs) ? tabs : []) {
+      snapshotTabMetadata(tab);
+    }
+  } catch { /* ignore */ }
+}
+
+function recordClosedTabFromSnapshot(snapshot) {
+  if (!snapshot || !isRecordableClosedTabUrl(snapshot.url)) return;
+  if (typeof chrome?.storage?.local?.get !== "function") return;
+  if (typeof chrome?.storage?.local?.set !== "function") return;
+
+  closedTabsWriteQueue = closedTabsWriteQueue.then(async () => {
+    try {
+      const stored = await chrome.storage.local.get(RECENTLY_CLOSED_TABS_KEY);
+      const current = Array.isArray(stored?.[RECENTLY_CLOSED_TABS_KEY])
+        ? stored[RECENTLY_CLOSED_TABS_KEY]
+        : [];
+      const entry = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        url: snapshot.url,
+        title: snapshot.title || snapshot.url,
+        favIconUrl: snapshot.favIconUrl || "",
+        closedAt: Date.now(),
+      };
+      const next = [entry, ...current.filter(item => item && item.url !== snapshot.url)].slice(0, MAX_RECENTLY_CLOSED_TABS);
+      await chrome.storage.local.set({ [RECENTLY_CLOSED_TABS_KEY]: next });
+    } catch { /* ignore storage failures */ }
+  });
+}
+
 // ─── Event listeners ──────────────────────────────────────────────────────────
 
 // Notify Tab Harbor pages when tabs change so they can refresh
@@ -252,11 +314,13 @@ async function notifyTabHarborPages(eventMeta = {}) {
 // Update badge when the extension is first installed
 chrome.runtime.onInstalled.addListener(() => {
   updateBadge();
+  void seedTrackedTabSnapshots();
 });
 
 // Update badge when Chrome starts up
 chrome.runtime.onStartup.addListener(() => {
   updateBadge();
+  void seedTrackedTabSnapshots();
 });
 
 // Update badge and notify Tab Harbor pages whenever a tab is opened
@@ -264,6 +328,7 @@ chrome.tabs.onCreated.addListener((tab) => {
   if (tab?.id != null) {
     createdRecentlyAt.set(tab.id, Date.now());
     scheduleGraceExpiryCheck(tab.id);
+    snapshotTabMetadata(tab);
   }
   updateBadge();
   notifyTabHarborPages({ source: "tabs.onCreated", triggerTabId: tab?.id });
@@ -272,15 +337,34 @@ chrome.tabs.onCreated.addListener((tab) => {
 });
 
 // Update badge and notify Tab Harbor pages whenever a tab is closed
-chrome.tabs.onRemoved.addListener((tabId) => {
+chrome.tabs.onRemoved.addListener((tabId, removeInfo) => {
   createdRecentlyAt.delete(tabId);
   clearGraceExpiryCheck(tabId);
+  const snapshot = trackedTabSnapshots.get(tabId);
+  trackedTabSnapshots.delete(tabId);
+  if (snapshot && !removeInfo?.isWindowClosing) {
+    recordClosedTabFromSnapshot(snapshot);
+  } else if (snapshot && removeInfo?.isWindowClosing) {
+    recordClosedTabFromSnapshot(snapshot);
+  }
   updateBadge();
   notifyTabHarborPages({ source: "tabs.onRemoved", triggerTabId: tabId });
 });
 
 // Update badge and notify Tab Harbor pages when a tab's URL changes (e.g. navigating to/from chrome://)
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (tab) {
+    snapshotTabMetadata(tab);
+  } else if (changeInfo?.url || changeInfo?.title || changeInfo?.favIconUrl) {
+    const existing = trackedTabSnapshots.get(tabId) || { url: "", title: "", favIconUrl: "", windowId: null };
+    snapshotTabMetadata({
+      id: tabId,
+      url: changeInfo.url || existing.url,
+      title: changeInfo.title || existing.title,
+      favIconUrl: changeInfo.favIconUrl || existing.favIconUrl,
+      windowId: existing.windowId,
+    });
+  }
   updateBadge();
   notifyTabHarborPages({ source: "tabs.onUpdated", triggerTabId: tabId });
 
@@ -312,12 +396,14 @@ chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
     triggerTabId: addedTabId,
     replacedTabId: removedTabId,
   });
+  trackedTabSnapshots.delete(removedTabId);
 });
 
 // ─── Initial run ─────────────────────────────────────────────────────────────
 
 // Run once immediately when the service worker first loads
 updateBadge();
+void seedTrackedTabSnapshots();
 
 // ─── Test exports ────────────────────────────────────────────────────────────
 

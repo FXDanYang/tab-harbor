@@ -1,0 +1,16 @@
+/* Self-hosted so the dashboard never waits on (or pings) a font CDN. */
+@font-face {
+  font-family: 'Public Sans';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('fonts/public-sans.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Libre Caslon Display';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('fonts/libre-caslon-display-400.woff2') format('woff2');
+}

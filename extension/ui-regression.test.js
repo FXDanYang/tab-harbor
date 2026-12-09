@@ -27,27 +27,22 @@ const configJs = fs.readFileSync(path.join(__dirname, 'config.js'), 'utf8');
 const configLoaderJs = fs.readFileSync(path.join(__dirname, 'config-loader.js'), 'utf8');
 const appJs = [appEntryJs, runtimeJs, themeJs, drawerJs, helperJs].join('\n');
 
-test('saved tabs page scripts load before dashboard runtime and expose a top page selector', () => {
+test('workspace scripts load before dashboard runtime and top nav stays unified without saved-tabs page clutter', () => {
   assert.match(html, /id="workspaceTopNav"/);
   assert.match(html, /id="homePage"/);
-  assert.match(html, /id="savedTabsPage"/);
-  assert.match(runtimeJs, /id="workspacePageSwitch"/);
-  assert.match(runtimeJs, /function renderWorkspacePageSwitch\(currentPage = 'home'\)/);
-  assert.match(runtimeJs, /data-action="switch-workspace-page"[\s\S]*data-page="home"/);
-  assert.match(runtimeJs, /data-action="switch-workspace-page"[\s\S]*data-page="saved-tabs"/);
+  assert.doesNotMatch(html, /id="savedTabsPage"/);
+  assert.doesNotMatch(runtimeJs, /id="workspacePageSwitch"/);
+  assert.match(html, /id="savedWatchGroupsWrap"/);
+  assert.match(html, /id="readingListPanel"/);
   assert.match(runtimeJs, /function renderWorkspaceThemeTools\(\) \{\s*const languagePreference = runtimeGetLanguagePreference \? runtimeGetLanguagePreference\(\) : 'auto';/);
   assert.match(runtimeJs, /renderWorkspaceThemeTools\(\)/);
   assert.match(runtimeJs, /syncWorkspaceTopNavMarkup/);
   assert.match(runtimeJs, /id="themeMenuTrigger"/);
-  assert.match(sessionManagerJs, /renderSavedTabsNavArea/);
-  assert.match(sessionManagerJs, /saved-session-nav-button/);
-  assert.match(sessionManagerJs, /managerGetGroupIcon/);
   assert.match(html, /<script src="tab-url-utils\.js"><\/script>[\s\S]*<script src="tab-sessions\.js"><\/script>[\s\S]*<script src="session-manager\.js"><\/script>[\s\S]*<script src="dashboard-runtime\.js"><\/script>/);
 });
 
-test('workspace top selector stays mounted when open tabs become empty', () => {
+test('workspace top bar stays mounted when open tabs become empty', () => {
   assert.match(runtimeJs, /function renderGroupNavArea\(groups\)/);
-  assert.match(runtimeJs, /renderWorkspacePageSwitch\('home'\)/);
   assert.match(runtimeJs, /renderWorkspaceThemeTools\(\)/);
   assert.match(runtimeJs, /function renderOpenTabsSummary\(realTabs = getRealTabs\(\)\) \{[\s\S]*syncWorkspaceTopNavMarkup\(renderGroupNavArea\(domainGroups\), true\);[\s\S]*syncWorkspaceTopNavMarkup\(renderGroupNavArea\(\[\]\), true\);/);
   assert.match(runtimeJs, /function renderOpenTabsArea\(realTabs = getRealTabs\(\)\) \{[\s\S]*syncWorkspaceTopNavMarkup\(renderGroupNavArea\(domainGroups\), true\);[\s\S]*syncWorkspaceTopNavMarkup\(renderGroupNavArea\(\[\]\), true\);/);
@@ -55,14 +50,14 @@ test('workspace top selector stays mounted when open tabs become empty', () => {
   assert.doesNotMatch(runtimeJs, /renderOpenTabsArea[\s\S]*syncWorkspaceTopNavMarkup\('', false\)/);
 });
 
-test('saved tabs page keeps session management while home owns session save actions', () => {
-  assert.match(html, /id="savedSessionsList"/);
-  assert.doesNotMatch(html, /class="saved-tabs-page-title"/);
-  assert.doesNotMatch(html, /Keep a window or a handpicked set of tabs, then bring it back when the desk is ready\./);
+test('saved group sessions link directly with the watchlist reading drawer', () => {
+  assert.match(html, /id="savedWatchGroupsWrap"/);
+  assert.match(html, /id="readingListSaveWindowBtn"/);
   assert.match(runtimeJs, /data-action="save-current-window-session"/);
   assert.match(runtimeJs, /id="tabSessionPicker"/);
   assert.match(runtimeJs, /data-action="select-session-picker-mode"[\s\S]*data-session-picker-mode="existing"/);
   assert.match(runtimeJs, /data-session-picker-mode="replace"/);
+  assert.match(runtimeJs, /data-action="toggle-session-picker-sync-reading"/);
   assert.match(runtimeJs, /async function replaceTabsInExistingSavedSession\(sessionId, tabIds = \[\]\)/);
   assert.match(runtimeJs, /runtimeUpdateSavedTabSessionTabs\(sessionId, snapshot\.tabs\)/);
   assert.match(runtimeJs, /data-action="change-session-picker-new-name"/);
@@ -75,19 +70,14 @@ test('saved tabs page keeps session management while home owns session save acti
   assert.doesNotMatch(runtimeJs, /section-summary/);
   assert.match(runtimeJs, /data-action="save-domain-session"/);
   assert.match(runtimeJs, /data-action="save-single-tab-session"/);
-  assert.match(sessionManagerJs, /const SAVED_TAB_SESSION_ORDER_KEY = 'savedTabSessionOrder'/);
-  assert.match(sessionManagerJs, /runtime\.syncWorkspaceTopNavMarkup\(renderSavedTabsNavArea\(sessions\), true\)/);
-  assert.match(sessionManagerJs, /data-action="rename-saved-session"/);
-  assert.match(sessionManagerJs, /data-action="submit-saved-session-rename"/);
-  assert.match(sessionManagerJs, /managerRenameSavedTabSession/);
-  assert.match(sessionManagerJs, /managerUpdateSavedTabSessionTabs/);
-  assert.doesNotMatch(sessionManagerJs, /saved-session-group-chip/);
-  assert.match(sessionManagerJs, /data-action="restore-tab-session"/);
-  assert.match(sessionManagerJs, /class="group-action-icon saved-session-restore"/);
-  assert.match(sessionManagerJs, /data-action="restore-saved-session-tab"/);
-  assert.match(sessionManagerJs, /data-action="delete-tab-session"/);
-  assert.match(sessionManagerJs, /data-action="delete-saved-session-tab"/);
-  assert.doesNotMatch(sessionManagerJs, /saved-session-tab-url/);
+  assert.match(drawerJs, /async function openDrawerToWatchlist\(/);
+  assert.match(drawerJs, /data-action="restore-watch-group"/);
+  assert.match(drawerJs, /data-action="sync-watch-group-to-reading"/);
+  assert.match(drawerJs, /data-action="delete-watch-group"/);
+  assert.match(drawerJs, /data-action="open-watch-group-tab"/);
+  assert.match(drawerJs, /data-action="push-watch-tab-to-reading"/);
+  assert.match(drawerJs, /data-action="remove-watch-group-tab"/);
+  assert.match(runtimeJs, /openDrawerToWatchlist\(\{\s*highlightSessionId:/);
 });
 
 test('saved-session picker scopes visible tabs to the selected entry point', () => {
@@ -96,7 +86,7 @@ test('saved-session picker scopes visible tabs to the selected entry point', () 
   assert.match(runtimeJs, /const allIds = getTabSessionPickerAllIds\(scopedGroups\);/);
   assert.match(runtimeJs, /groups: scopedGroups,/);
   assert.match(runtimeJs, /const newSessionName = String\(tabSessionPickerState\.newSessionName \|\| ''\)\.trim\(\);/);
-  assert.match(runtimeJs, /saveSelectedTabSession\(\s*selectedIds,\s*tabSessionPickerState\.source \|\| 'selected',\s*newSessionName\s*\)/);
+  assert.match(runtimeJs, /saveSelectedTabSession\(\s*selectedIds,\s*pickerSource,\s*newSessionName\s*\)/);
   assert.match(runtimeJs, /if \(action === 'save-current-window-session'\) \{[\s\S]{0,280}openTabSessionPicker\(\{ source: 'current-window' \}\)/);
   assert.match(runtimeJs, /if \(action === 'save-single-tab-session'\) \{[\s\S]{0,360}openSessionPickerForTabs\(\[tabId\], 'single-tab'\);/);
   assert.match(runtimeJs, /if \(action === 'save-domain-session'\) \{[\s\S]{0,720}openSessionPickerForTabs\(tabIds, 'group'\);/);
@@ -107,7 +97,9 @@ test('saved-session picker scopes visible tabs to the selected entry point', () 
 test('home and saved section headers share a fixed title column and top nav stays single-row', () => {
   const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
 
-  assert.match(css, /#openTabsSection \.section-header h2,\s*\.saved-sessions-section \.section-header h2 \{[\s\S]*width:\s*13ch;/);
+  assert.match(css, /\.saved-sessions-section \.section-header h2 \{[\s\S]*width:\s*13ch;/);
+  assert.match(css, /\.section-scope-toggle \{[\s\S]*order:\s*0;[\s\S]*cursor:\s*pointer;/);
+  assert.match(css, /#openTabsSection\.is-all-scope \.section-header \.section-scope-toggle \{ order: 2; \}/);
   // The open-tabs count hosts up to five icon buttons: it sizes to content and
   // keeps a comfortable gap; only the saved-sessions count stays a fixed column.
   assert.match(css, /#openTabsSection \.section-count \{[\s\S]*width:\s*auto;[\s\S]*flex:\s*0 0 auto;[\s\S]*gap:\s*8px;/);
@@ -117,6 +109,414 @@ test('home and saved section headers share a fixed title column and top nav stay
   assert.match(css, /\.group-nav-list \{[\s\S]*flex-wrap:\s*nowrap;/);
   assert.match(css, /\.group-nav-list \{[\s\S]*min-height:\s*40px;/);
   assert.match(css, /\.group-nav-list \{[\s\S]*overflow-x:\s*auto;/);
+});
+
+test('open-tabs heading switches between this window and every window', () => {
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+
+  // The heading itself is the scope switch; it is a real button, not a
+  // click-handled <h2>, so keyboard users get Enter/Space for free.
+  assert.match(html, /id="openTabsScopeToggle"[\s\S]{0,220}data-action="toggle-open-tabs-scope"[\s\S]{0,120}aria-pressed="false"/);
+  assert.match(html, /<span id="openTabsSectionTitle">Current window tabs<\/span>/);
+
+  // Two scopes: this window (default) and every window; the choice persists.
+  assert.match(runtimeJs, /const OPEN_TABS_SCOPE_KEY = 'openTabsScope';/);
+  assert.match(runtimeJs, /async function loadOpenTabsScope\(\)/);
+  // The saved scope and theme preferences load in parallel before the first tab snapshot renders.
+  assert.match(runtimeJs, /loadOpenTabsScope\(\),[\s\S]*syncSearchPlaceholder\(\);/);
+  assert.match(runtimeJs, /await chrome\.storage\.local\.set\(\{ \[OPEN_TABS_SCOPE_KEY\]: openTabsScope \}\)/);
+  assert.match(runtimeJs, /if \(openTabsScope === 'all'\) \{\s*try \{\s*return await chrome\.tabs\.query\(\{\}\);/);
+  assert.match(runtimeJs, /if \(action === 'toggle-open-tabs-scope'\) \{[\s\S]{0,120}await toggleOpenTabsScope\(\);/);
+  // Every paint path that can set the label also relocates it, otherwise a
+  // hard refresh left "All tabs" sitting on the left.
+  assert.doesNotMatch(runtimeJs, /openTabsSectionTitle\.textContent = getOpenTabsScopeLabel\(\)/);
+  assert.match(runtimeJs, /syncOpenTabsScopeUi\(\);/);
+
+  // Window-bound actions are replaced in the all-windows scope: Chrome groups
+  // cannot span windows, "save session" only captures this window, and
+  // "close all" would close every window at once.
+  assert.match(runtimeJs, /const hideWindowOnlyActions = openTabsScope === 'all';/);
+  assert.match(runtimeJs, /hideWindowOnlyActions \? '' : `<button class="section-icon-action" type="button" data-action="group-card-tabs"/);
+  assert.match(runtimeJs, /hideWindowOnlyActions \? '' : `<button class="section-icon-action" type="button" data-action="save-current-window-session"/);
+
+  // Native group cards query every window when the scope is all.
+  assert.match(runtimeJs, /queryUserChromeGroups\(\s*Number\.isFinite\(Number\(windowId\)\) \? Number\(windowId\) : NaN\s*\)/);
+
+  // Relocation is a FLIP transform; reduced motion skips the animation.
+  assert.match(runtimeJs, /prefers-reduced-motion: reduce/);
+  // The scope label uses the same distance-aware FLIP duration as the nav icons.
+  assert.match(runtimeJs, /Math\.min\(320, Math\.max\(190, Math\.round\(172 \+ travel \* 0\.28\)\)\)/);
+  assert.match(css, /#openTabsSection\.is-all-scope \.section-header \.section-scope-toggle \{ order: 2; \}/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.section-scope-toggle \{/);
+
+  // Labels and tooltips exist in both locales.
+  assert.match(i18nJs, /openTabsSectionTitle: 'Current window tabs'/);
+  assert.match(i18nJs, /openTabsSectionTitle: '当前窗口标签页'/);
+  assert.match(i18nJs, /openTabsScopeAll: 'All tabs'/);
+  assert.match(i18nJs, /openTabsScopeAll: '全部标签页'/);
+});
+
+test('tab preview card renders the live fields it can read', () => {
+  const pick = (name) => {
+    const match = runtimeJs.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}(?=\\n)`));
+    assert.ok(match, `missing ${name}`);
+    return match[0];
+  };
+
+  const fns = new Function(`
+    const runtimeEscapeHtml = (value) => String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const runtimeEscapeHtmlAttribute = runtimeEscapeHtml;
+    const runtimeT = (key, params) => {
+      const map = {
+        previewSiteLabel: 'Site', previewUrlLabel: 'URL', previewGroupLabel: 'Group',
+        previewWindowLabel: 'Window', previewWindowValue: 'Window {n}', previewIndexLabel: 'Tab #',
+        previewChromeGroupLabel: 'Chrome group', previewDuplicatesLabel: 'Same URL',
+        previewSameUrlValue: '{count} tabs', previewStatusLabel: 'Status',
+        previewStatusActive: 'Active', previewStatusBackground: 'Background',
+        previewStatusLoading: 'Loading', previewStatusDiscarded: 'Unloaded',
+        previewPinned: 'Pinned', previewMuted: 'Muted', previewAudible: 'Playing audio',
+        previewIncognito: 'Incognito', previewLastAccessLabel: 'Last visited',
+        previewSizeLabel: 'Viewport', previewTabIdLabel: 'Tab ID', previewUntitled: 'Untitled page',
+        timeJustNow: 'just now', timeMinAgo: '{count} min ago', timeHourAgo: '1 hr ago',
+        timeHoursAgo: '{count} hrs ago', timeYesterday: 'yesterday', timeDaysAgo: '{count} days ago',
+      };
+      let out = map[key] ?? key;
+      if (params) for (const [k, v] of Object.entries(params)) out = out.split('{' + k + '}').join(String(v));
+      return out;
+    };
+    const runtimeGetIconSources = () => ({ sources: ['https://example.com/favicon.ico', ''], hostname: 'example.com' });
+    const runtimeGetFallbackLabel = () => 'E';
+    const domainGroups = [{ domain: 'example.com', label: 'Example', tabs: [{ id: 42 }] }];
+    const getRealTabs = () => [{ id: 42, url: 'https://example.com/a?x=1&y=2' }, { id: 43, url: 'https://example.com/a?x=1&y=2' }];
+    ${pick('formatTabPreviewTime')}
+    ${pick('tabPreviewT')}
+    ${pick('buildTabPreviewHtml')}
+    return { buildTabPreviewHtml };
+  `)();
+
+  const html = fns.buildTabPreviewHtml({
+    id: 42, index: 3, windowId: 7, title: 'Example <Page>', url: 'https://example.com/a?x=1&y=2',
+    status: 'complete', active: true, pinned: true, audible: false, muted: true,
+    discarded: false, incognito: false, lastAccessed: Date.now() - 5 * 60000,
+    tabWidth: 1440, tabHeight: 900, groupId: -1,
+  }, {
+    ordinal: 2,
+    chromeGroup: null,
+    bookmark: { path: 'Bookmarks bar / Tools' },
+    history: { count: 12, last: Date.now() - 60 * 60 * 1000 },
+    readingList: { url: 'https://example.com/a?x=1&y=2' },
+    sessionCount: 1,
+    opener: { title: 'Opener page', url: 'https://example.com/opener' },
+    sameSiteCount: 3,
+  });
+
+  for (const expected of [
+    'Example &lt;Page&gt;', 'example.com', 'Window 2', 'Same URL', '2 tabs',
+    'Active', 'Pinned', 'Muted', 'Bookmarked', 'Reading list',
+    'Bookmarks bar / Tools', '12 times', '3 tabs open', '1 sessions', 'Opened from', 'Opener page',
+  ]) {
+    assert.ok(html.includes(expected), expected);
+  }
+  // The history row already carries "last visited"; the tab-level fallback is
+  // suppressed so the card never shows the same timestamp twice.
+  assert.ok(!html.includes('Last visited'));
+
+  const noHistoryHtml = fns.buildTabPreviewHtml({
+    id: 42, index: 3, windowId: 7, title: 'Plain', url: 'https://example.com/a?x=1&y=2',
+    status: 'complete', active: true, pinned: false, audible: false, muted: false,
+    discarded: false, incognito: false, lastAccessed: Date.now() - 5 * 60000,
+    tabWidth: 1440, tabHeight: 900, groupId: -1,
+  }, {});
+  assert.ok(noHistoryHtml.includes('Last visited'));
+  // Raw identifiers and geometry are deliberately gone.
+  for (const removed of ['Tab #', 'Tab ID', '1440×900']) {
+    assert.ok(!html.includes(removed), removed);
+  }
+  // User text never goes into the card unescaped.
+  assert.ok(!html.includes('Example <Page>'));
+});
+
+test('recent visits take over the empty quick-links row in two rows', () => {
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+
+  assert.match(html, /id="recentVisitsSection"/);
+  assert.match(html, /id="recentVisitsGrid"/);
+  assert.match(runtimeJs, /const RECENT_VISITS_LIMIT = 8;/);
+  assert.match(runtimeJs, /chrome\.history\.search\(/);
+  assert.match(runtimeJs, /data-action="open-recent-visit"/);
+  assert.match(runtimeJs, /if \(action === 'open-recent-visit'\)/);
+  assert.match(runtimeJs, /chrome\.history\?\.onVisited\?\.addListener/);
+  assert.match(runtimeJs, /await renderRecentVisits\(\);/);
+
+  // Four columns × two rows of eight tiles.
+  assert.match(css, /\.recent-visits-grid \{[\s\S]{0,140}grid-template-columns: repeat\(4, minmax\(0, 1fr\)\);/);
+  assert.match(css, /\.recent-visit-card \{/);
+  assert.match(css, /\.recent-visit-label \{/);
+
+  // The empty quick-links row (only the "+" tile) is hidden in favour of recent.
+  assert.match(themeJs, /section\.hidden = shortcuts\.length === 0;/);
+
+  // The bookmarks panel keeps breathing room under its last row.
+  assert.match(css, /\.bookmarks-list \{[\s\S]{0,240}padding: 2px 2px 8px 0;/);
+
+  // List height is measured against the viewport bottom, and the gap above the
+  // panel is mirrored below it so the column reads symmetrically.
+  assert.match(runtimeJs, /function syncBookmarksListHeight\(\)/);
+  assert.match(runtimeJs, /const topGap = previousRect/);
+  assert.match(runtimeJs, /window\.innerHeight - topGap/);
+  // Heights snap to whole rows so the panel never ends on a half-cut bookmark.
+  assert.match(runtimeJs, /Math\.floor\(\(height - chromeHeight\) \/ rowHeight\)/);
+  assert.match(runtimeJs, /list\.style\.maxHeight = /);
+
+  assert.match(i18nJs, /recentVisitsTitle: 'Recent'/);
+  assert.match(i18nJs, /recentVisitsTitle: '最近访问'/);
+});
+
+test('bookmarks panel mirrors the browser bookmark bar in the right rail', () => {
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'manifest.json'), 'utf8'));
+
+  assert.ok(manifest.permissions.includes('bookmarks'));
+  assert.ok(manifest.permissions.includes('readingList'));
+  assert.match(html, /id="bookmarksPanel"/);
+  assert.match(html, /id="bookmarksList"/);
+  assert.match(html, /id="bookmarksSearchInput"/);
+  assert.match(html, /id="bookmarksSearchClear"/);
+  // The search field shares the header row with the panel title.
+  assert.match(html, /class="bookmarks-head"[\s\S]{0,1200}id="bookmarksSearchInput"/);
+
+  assert.match(runtimeJs, /async function renderBookmarksPanel\(\)/);
+  assert.match(runtimeJs, /async function ensureBookmarksTreeData\(force = false\)/);
+  assert.match(runtimeJs, /chrome\.bookmarks\.getTree\(\)/);
+  assert.match(runtimeJs, /function renderBookmarkTree\(\)/);
+  assert.match(runtimeJs, /function getBookmarkSearchResults\(query\)/);
+  assert.match(runtimeJs, /data-action="open-bookmark"/);
+  assert.match(runtimeJs, /data-action="toggle-bookmark-folder"/);
+  assert.match(html, /data-action="clear-bookmark-search"/);
+  assert.match(runtimeJs, /saveBookmarksExpandedState\(\)/);
+  assert.match(runtimeJs, /chrome\.bookmarks\?\.onCreated/);
+  assert.match(runtimeJs, /await renderBookmarksPanel\(\);/);
+
+  assert.match(css, /\.bookmarks-panel \{/);
+  assert.match(css, /\.bookmarks-search-input \{/);
+  assert.match(css, /\.bookmark-row-title \{/);
+  assert.match(css, /\.bookmark-result-path \{/);
+  assert.match(css, /\.bookmark-guides \{/);
+  assert.match(css, /\.bookmark-row--folder \{/);
+  assert.match(css, /\.bookmark-row--folder::before \{/);
+  assert.match(css, /\.bookmark-row:not\(\.bookmark-row--folder\):hover \{/);
+  assert.match(css, /\.bookmark-children \{/);
+  assert.match(css, /scrollbar-width: thin;/);
+  assert.match(css, /\.bookmarks-panel \{[\s\S]{0,900}backdrop-filter: blur\(var\(--glass-blur\)\)/);
+  // Expand/collapse animates measured heights in place instead of re-rendering.
+  assert.match(runtimeJs, /function toggleBookmarkFolderRow\(row, node\)/);
+  // Expand and collapse share the project's transform curve (0.22, 1, 0.36, 1).
+  assert.equal((runtimeJs.match(/height 220ms cubic-bezier\(0\.22, 1, 0\.36, 1\)/g) || []).length, 2);
+
+  assert.match(i18nJs, /bookmarksTitle: 'Bookmarks'/);
+  assert.match(i18nJs, /bookmarksTitle: '收藏夹'/);
+  assert.match(i18nJs, /bookmarksNoResults: 'No matching bookmarks'/);
+  assert.match(i18nJs, /bookmarksNoResults: '没有匹配的书签'/);
+});
+
+test('bookmark tree expands branches and search filters every folder', () => {
+  const pick = (name) => {
+    const match = runtimeJs.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}(?=\\n)`));
+    assert.ok(match, `missing ${name}`);
+    return match[0];
+  };
+
+  const fns = new Function(`
+    const runtimeEscapeHtml = (value) => String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const bookmarksEscape = runtimeEscapeHtml;
+    const bookmarksT = (key, fallback) => fallback;
+    const runtimeGetIconSources = () => ({ sources: [] });
+    const runtimeEscapeHtmlAttribute = runtimeEscapeHtml;
+    const runtimeGetFallbackLabel = (value) => String(value || '?').slice(0, 1).toUpperCase();
+    const BOOKMARK_FOLDER_GLYPH = '<svg></svg>';
+    let bookmarksNodeMap = new Map();
+    let bookmarksTreeRootIds = [];
+    let bookmarksExpanded = new Set();
+    const bookmarksSearchQuery = '';
+    ${pick('bookmarkDepthGuides')}
+    ${pick('renderBookmarkFolderRow')}
+    ${pick('renderBookmarkLinkRow')}
+    ${pick('renderBookmarkChildren')}
+    ${pick('renderBookmarkNode')}
+    ${pick('renderBookmarkTree')}
+    ${pick('getBookmarkSearchResults')}
+    ${pick('groupBookmarkSearchResults')}
+    ${pick('renderBookmarkSearchResults')}
+    return {
+      renderBookmarkTree,
+      renderBookmarkLinkRow,
+      getBookmarkSearchResults,
+      groupBookmarkSearchResults,
+      renderBookmarkSearchResults,
+      setState(map, roots, expanded) {
+        bookmarksNodeMap = map;
+        bookmarksTreeRootIds = roots;
+        bookmarksExpanded = expanded;
+      },
+    };
+  `)();
+
+  const map = new Map([
+    ['bar', { id: 'bar', title: 'Bar', url: '', folder: true, parentTitles: [], children: ['tools', 'bili'] }],
+    ['tools', { id: 'tools', title: 'Tools', url: '', folder: true, parentTitles: ['Bar'], children: ['gh'] }],
+    ['gh', { id: 'gh', title: 'GitHub', url: 'https://github.com/', folder: false, parentTitles: ['Bar', 'Tools'] }],
+    ['bili', { id: 'bili', title: 'Bilibili', url: 'https://bilibili.com/', folder: false, parentTitles: ['Bar'] }],
+  ]);
+
+  fns.setState(map, ['bar'], new Set(['bar']));
+  const collapsed = fns.renderBookmarkTree();
+  assert.ok(collapsed.includes('Bilibili'));
+  assert.ok(!collapsed.includes('GitHub'), 'collapsed folder hides its children');
+  assert.match(collapsed, /data-action="toggle-bookmark-folder" data-bookmark-folder-id="tools"[\s\S]{0,80}aria-expanded="false"/);
+  assert.match(collapsed, /class="bookmark-row-chevron"/);
+  assert.match(collapsed, /bookmark-row-count/);
+
+  fns.setState(map, ['bar'], new Set(['bar', 'tools']));
+  const expanded = fns.renderBookmarkTree();
+  assert.ok(expanded.includes('GitHub'), 'expanded folder renders its children');
+  assert.match(expanded, /aria-expanded="true"/);
+  assert.match(expanded, /class="bookmark-row-chevron is-open"/);
+  assert.match(expanded, /bookmark-row--folder is-expanded/);
+  assert.match(expanded, /class="bookmark-children"/);
+  // Nested folder bands start right of the depth guide (depth 1 → 12px).
+  assert.match(expanded, /--bookmark-band-left:12px/);
+
+  const hits = fns.getBookmarkSearchResults('bili');
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].url, 'https://bilibili.com/');
+  assert.deepEqual(hits[0].parentTitles, ['Bar']);
+  assert.equal(fns.getBookmarkSearchResults('github')[0].id, 'gh');
+  assert.equal(fns.getBookmarkSearchResults('nothing-here').length, 0);
+
+  // Search results group by folder and render a tree-like section per path.
+  const groups = fns.groupBookmarkSearchResults(hits);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0][0], 'Bar');
+  const resultHtml = fns.renderBookmarkSearchResults('bili');
+  assert.match(resultHtml, /bookmark-result-group/);
+  assert.match(resultHtml, /bookmark-result-path">Bar/);
+  assert.match(resultHtml, /data-action="open-bookmark"/);
+});
+
+test('2.0.0 polish: local fonts, instant scope flip, animated nav icons', () => {
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+
+  assert.doesNotMatch(html, /fonts\.googleapis\.com/);
+  assert.match(html, /<link rel="stylesheet" href="fonts\.css">/);
+  assert.match(html, /<link rel="preload" href="fonts\/public-sans\.woff2"/);
+
+  // First paint already reserves the nav row and the quote line.
+  assert.match(html, /id="workspaceTopNav"><\/div>/);
+  assert.match(html, /id="hitokoto" aria-live/);
+  assert.match(css, /\.header-left h1 \{[\s\S]{0,60}min-height: 1\.12em;/);
+
+  // Scope flip starts before tabs are re-queried and reuses the nav FLIP maths.
+  assert.match(runtimeJs, /openTabsScope = nextScope;[\s\S]{0,700}playScopeFlip\(toggle/);
+  assert.match(runtimeJs, /Math\.min\(320, Math\.max\(190, Math\.round\(172 \+ travel \* 0\.28\)\)\)/);
+
+  // Group icons animate in and out with the same curve.
+  assert.match(runtimeJs, /function animateNavButtonEnter\(button, index = 0\)/);
+  assert.match(runtimeJs, /function animateNavButtonExit\(node, rect\)/);
+  assert.match(runtimeJs, /animateNavButtonEnter\(button, enterIndex\+\+\)/);
+  assert.match(runtimeJs, /animateNavButtonExit\(previous\.node, previous\.rect\)/);
+  // Workspace pages swap the whole icon strip; that cross-kind diff must not
+  // animate (it flashed every icon and left flying clones behind).
+  assert.match(runtimeJs, /previousKind === nextKind/);
+  // Page switches also mute any same-kind diff for half a second.
+  assert.match(runtimeJs, /function suppressNavAnimations\(durationMs = 450\)/);
+  assert.match(runtimeJs, /Date\.now\(\) >= navAnimationSuppressedUntil/);
+  assert.match(runtimeJs, /let lastWorkspaceTopNavMarkup = '';/);
+
+  assert.match(css, /\.group-nav-button\.is-appearing \{[\s\S]{0,120}animation: groupNavIconIn 0\.28s cubic-bezier\(0\.22, 1, 0\.36, 1\) both;/);
+  assert.match(css, /\.group-nav-button\.is-appearing \{/);
+  assert.match(runtimeJs, /pendingScopeNavTransition = true;/);
+  assert.match(runtimeJs, /if \(isBulkReveal && animationsAllowed\)/);
+  // Live tab updates patch the strip in place: swapping the buttons cancelled
+  // a running entrance wave and made the icons pop in mid-bloom.
+  assert.match(runtimeJs, /function replaceElementPayload\(node, fresh\)/);
+  assert.match(runtimeJs, /replaceElementPayload\(currentButton, buildElementFromHtml\(renderGroupNav\(group\)\)\)/);
+  assert.match(runtimeJs, /lastWorkspaceTopNavMarkup = renderGroupNavArea\(domainGroups\);/);
+  // A rebuild that lands mid-wave replays the same bloom instead of popping.
+  assert.match(runtimeJs, /const wasRevealing = navHost\.querySelector\('\.group-nav-button\.is-appearing'\) !== null;/);
+  assert.match(runtimeJs, /\|\| isScopeTransition\r?\n\s*\|\| wasRevealing;/);
+
+  // Repeated hovers reuse the per-URL lookups.
+  assert.match(runtimeJs, /const TAB_PREVIEW_INFO_TTL_MS = 15000;/);
+});
+
+test('desk settings popover fades in and out like the other panels', () => {
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+
+  assert.match(themeJs, /function syncThemeMenuVisibility\(panel\)/);
+  assert.match(themeJs, /panel\.classList\.add\('is-opening'\)/);
+  assert.match(themeJs, /panel\.classList\.add\('is-closing'\)/);
+  assert.match(css, /@keyframes themeMenuIn/);
+  assert.match(css, /@keyframes themeMenuOut/);
+  assert.match(css, /\.theme-menu\.is-opening \{/);
+  assert.match(css, /\.theme-menu\.is-closing \{/);
+});
+
+test('settings copy matches the new rail, and its controls reach the new UI', () => {
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+
+  // Quick-link adding lives cleanly in Desk settings instead of cluttering the recent-visits header.
+  assert.doesNotMatch(html, /class="recent-visits-add"/);
+  assert.match(runtimeJs, /data-action="add-quick-shortcut"/);
+  assert.match(runtimeJs, /runtimeT\('quickShortcutEmptyHint'\)/);
+  assert.match(i18nJs, /quickShortcutEmptyHint: '没有快捷链接时，右栏会显示最近访问。'/);
+  assert.match(i18nJs, /toastChromeTabGroupsOn: '已开启 Chrome 标签组同步'/);
+  assert.match(i18nJs, /uiScaleLabel: '界面字号'/);
+
+  // UI-size tokens reach the components added in 2.x.
+  assert.match(css, /\.recent-visit-label \{[\s\S]{0,40}font-size: var\(--ui-font-11\);/);
+  assert.match(css, /\.bookmark-row-title \{[\s\S]{0,80}font-size: var\(--ui-font-12\);/);
+  assert.match(css, /\.tab-preview-title \{[\s\S]{0,60}font-size: var\(--ui-font-13\);/);
+  assert.match(css, /\.bookmarks-search-input \{[\s\S]{0,400}font-size: var\(--ui-font-12\);/);
+
+  // Material/opacity settings reach the rail surfaces.
+  assert.match(css, /\.recent-visit-card \{[\s\S]{0,260}var\(--glass-frosted-fill,\s*calc\(var\(--custom-surface-opacity\) \+ 58% \* var\(--glass-surface-scale\)\)\)/);
+  assert.match(css, /\.tab-preview-card \{[\s\S]{0,400}max\(90%, var\(--glass-frosted-fill, 0%\)\)/);
+});
+
+test('hovering a page row previews the tab in the right rail', () => {
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+
+  assert.match(html, /<aside class="tab-preview-card" id="tabPreviewCard" role="tooltip" aria-hidden="true"><\/aside>/);
+  assert.match(css, /\.tab-preview-card \{[\s\S]*position:\s*fixed;[\s\S]*pointer-events:\s*none;/);
+  assert.match(css, /\.tab-preview-card\.is-visible \{[\s\S]*opacity:\s*1;/);
+
+  // Hover timing + delegated handlers; the card closes on scroll, Escape and
+  // whenever rows re-render (their nodes are replaced).
+  assert.match(runtimeJs, /const TAB_PREVIEW_DELAY_MS = 120;/);
+  assert.match(runtimeJs, /function scheduleTabPreview\(chip\)/);
+  assert.match(runtimeJs, /document\.addEventListener\('pointerover'/);
+  assert.match(runtimeJs, /document\.addEventListener\('pointerout'/);
+  assert.match(runtimeJs, /window\.addEventListener\('scroll', hideTabPreview/);
+  assert.match(runtimeJs, /if \(event\.key === 'Escape'\) hideTabPreview\(\);/);
+  assert.match(runtimeJs, /async function renderDashboard\(\) \{[\s\S]{0,200}hideTabPreview\(\);/);
+
+  // Content covers everything chrome.tabs exposes plus dashboard knowledge.
+  assert.match(runtimeJs, /audible: Boolean\(t\.audible\),/);
+  assert.match(runtimeJs, /muted: Boolean\(t\.mutedInfo\?\.muted\),/);
+  assert.match(runtimeJs, /lastAccessed: Number\.isFinite\(t\.lastAccessed\)/);
+  for (const key of ['previewWindowValue', 'previewChromeGroupLabel', 'previewDuplicatesLabel', 'previewLastAccessLabel', 'previewBookmarkLabel', 'previewHistoryValue', 'previewSameSiteValue', 'previewSessionValue', 'previewOpenerLabel']) {
+    assert.match(runtimeJs, new RegExp(key));
+    assert.match(i18nJs, new RegExp(`${key}:`));
+  }
+
+  // Right-rail placement with a viewport fallback; reduced motion is honoured.
+  assert.match(runtimeJs, /document\.querySelector\('\.dashboard-columns \.page-header'\)/);
+  assert.match(runtimeJs, /if \(space < 280\) return false;/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.tab-preview-card \{/);
+
+  // Labels exist in both locales.
+  assert.match(i18nJs, /previewBookmarkLabel: 'Bookmark'/);
+  assert.match(i18nJs, /previewBookmarkLabel: '书签'/);
 });
 
 test('group close control is icon-only and tab rows expose session save actions', () => {
@@ -227,7 +627,7 @@ test('close feedback and saved-session copy use confirmed close results', () => 
 test('new tab dashboard scopes visible open tabs to its own browser window', () => {
   assert.match(runtimeJs, /let currentDashboardWindowId = null;/);
   assert.match(runtimeJs, /let allOpenTabIds = \[\];/);
-  assert.match(runtimeJs, /const visibleTabs = currentWindowId == null\s*\?\s*tabs\s*:\s*tabs\.filter\(t => t\.windowId === currentWindowId\);/);
+  assert.match(runtimeJs, /const visibleTabs = openTabsScope === 'all' \|\| currentWindowId == null\s*\?\s*tabs\s*:\s*tabs\.filter\(t => t\.windowId === currentWindowId\);/);
   assert.match(runtimeJs, /openTabs = visibleTabs\.map\(t =>/);
   assert.match(runtimeJs, /function getOpenTabIdsForSessionPruning\(\)/);
   assert.match(runtimeJs, /async function queryTabsForDashboardWindow\(\) \{[\s\S]*chrome\.tabs\.query\(\{\s*windowId: currentWindowId\s*\}\)/);
@@ -557,10 +957,10 @@ test('theme menu styles and custom background layer are defined', () => {
   assert.match(css, /--workspace-chip-text:/);
   assert.match(css, /--workspace-chip-border:/);
   assert.match(css, /body\s*\{[\s\S]*background-image:\s*var\(--page-custom-background\)/);
-  assert.match(css, /\.header-title-row\s*\{[\s\S]*align-items:\s*center;[\s\S]*gap:\s*18px;[\s\S]*flex-wrap:\s*nowrap;/);
+  assert.match(css, /\.header-title-row\s*\{[\s\S]*align-items:\s*baseline;[\s\S]*gap:\s*16px;[\s\S]*flex-wrap:\s*nowrap;/);
   assert.match(css, /\.header-left h1\s*\{[\s\S]*margin-bottom:\s*0;[\s\S]*white-space:\s*nowrap;/);
   assert.match(css, /\.header-left h1\s*\{[\s\S]*line-height:\s*1;/);
-  assert.match(css, /\.header-left \.date\s*\{[\s\S]*font-size:\s*10px;[\s\S]*line-height:\s*1;[\s\S]*transform:\s*translateY\(1px\);/);
+  assert.match(css, /\.header-left \.date\s*\{[\s\S]*font-size:\s*11px;[\s\S]*line-height:\s*1;/);
   assert.match(css, /\.header-theme-trigger\s*\{/);
   assert.match(css, /\.group-nav-tools\s*\{/);
   assert.match(css, /\.header-theme-trigger::after\s*\{/);
@@ -638,7 +1038,7 @@ test('theme menu styles and custom background layer are defined', () => {
   assert.match(html, /<script src="search-suggestions\.js"><\/script>/);
   // New-tab focus workaround: the redirect script is the first script in head
   // and the search input carries autofocus for the post-redirect load.
-  assert.match(html, /<script src="focus-redirect\.js"><\/script>[\s\S]*<link rel="preconnect"/);
+  assert.match(html, /<script src="focus-redirect\.js"><\/script>[\s\S]*<link rel="stylesheet" href="fonts\.css">/);
   assert.match(html, /id="headerSearchInput"[\s\S]*autofocus>/);
   assert.match(runtimeJs, /function isTabHarborNewTabUrl\(/);
   // The duplicate count and close-extras banner must recognize the new-tab URL
@@ -1042,18 +1442,15 @@ test('drawer and search controls expose stronger accessibility semantics', () =>
   assert.match(html, /type="search"[\s\S]*id="todoSearchInput"[\s\S]*aria-label="Search todos"/);
 });
 
-test('drawer lives outside workspace pages so todos are global across pages', () => {
+test('drawer lives outside home page main landmark so todos and watchlist stay global', () => {
   const homeStart = html.indexOf('<main class="workspace-page is-active" id="homePage"');
   const homeEnd = html.indexOf('</main>', homeStart);
-  const savedStart = html.indexOf('<main class="workspace-page" id="savedTabsPage"');
-  const savedEnd = html.indexOf('</main>', savedStart);
   const drawerIndex = html.indexOf('id="drawerColumn"');
   const triggerIndex = html.indexOf('id="drawerTriggerStack"');
 
   assert.ok(homeStart >= 0 && homeEnd > homeStart);
-  assert.ok(savedStart >= 0 && savedEnd > savedStart);
-  assert.ok(drawerIndex > homeEnd && drawerIndex > savedEnd);
-  assert.ok(triggerIndex > homeEnd && triggerIndex > savedEnd);
+  assert.ok(drawerIndex > homeEnd);
+  assert.ok(triggerIndex > homeEnd);
 });
 
 test('active todos expose edit and delete controls in list and detail views', () => {
@@ -1261,7 +1658,7 @@ test('search engine can be customized with presets or a custom URL', () => {
   assert.match(runtimeJs, /const customUrl = \(\(typeof themePreferences !== 'undefined' && themePreferences\.customSearchUrl\) \|\| ''\)\.trim\(\);/);
   assert.match(runtimeJs, /placeholder = customUrl[\s\S]*\? \(runtimeT \? runtimeT\('searchPlaceholderCustom'\) : 'Search with a custom engine\.\.\.'\)[\s\S]*: \(runtimeT \? runtimeT\('searchPlaceholderDefault'\) : 'Search with your default engine\.\.\.'\);/);
   assert.match(runtimeJs, /placeholder = runtimeT \? runtimeT\('searchPlaceholderDefault'\) : 'Search with your default engine\.\.\.';/);
-  assert.match(runtimeJs, /await loadThemePreferences\(\);\s*syncSearchPlaceholder\(\);/);
+  assert.match(runtimeJs, /loadThemePreferences\(\),[\s\S]*syncSearchPlaceholder\(\);/);
   assert.match(runtimeJs, /saveThemePreferences\(\{\s*searchEngine: engine\s*\}\);\s*syncSearchPlaceholder\(\);/);
   assert.match(runtimeJs, /customSection\.style\.display = engine === 'custom' \? '' : 'none';/);
   assert.match(runtimeJs, /navHost\.addEventListener\('wheel', \(e\) => \{[\s\S]*e\.target\.closest\('\.group-nav-list'\)[\s\S]*if \(list\.scrollWidth <= list\.clientWidth\) return;[\s\S]*if \(Math\.abs\(e\.deltaY\) > Math\.abs\(e\.deltaX\)\) \{[\s\S]*e\.preventDefault\(\);[\s\S]*list\.scrollLeft \+= e\.deltaY;/);
@@ -1555,5 +1952,20 @@ test('footer open-tabs count matches the listed tabs, excluding Tab Harbor and b
   assert.match(runtimeJs, /function updateOpenTabsStat\(realTabs = getRealTabs\(\)\) \{[\s\S]*?statTabs\.textContent = realTabs\.length;/);
   assert.match(runtimeJs, /function renderOpenTabsArea\(realTabs = getRealTabs\(\)\) \{[\s\S]*?updateOpenTabsStat\(realTabs\);/);
   assert.doesNotMatch(runtimeJs, /statTabs\.textContent = openTabs\.length/);
+});
+
+test('unified desk polish: toast action, shortcuts guide, copy note, and rail toggles', () => {
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+  assert.match(html, /id="toastAction"/);
+  assert.match(html, /id="headerSearchClear"/);
+  assert.match(html, /id="headerSearchKbd"/);
+  assert.match(html, /id="shortcutsHelpDialog"/);
+  assert.match(html, /id="deskScratchpadCopyBtn"/);
+  assert.match(html, /data-i18n="bookmarksTitle"/);
+  assert.match(runtimeJs, /data-action="toggle-recent-visits"/);
+  assert.match(runtimeJs, /data-action="toggle-bookmarks"/);
+  assert.match(runtimeJs, /function setShortcutsHelpOpen/);
+  assert.match(css, /\.theme-menu \{[\s\S]*max-height:/);
+  assert.match(css, /\.deferred-column:focus,\s*\.left-drawer-column:focus,\s*\.drawer-panel:focus/);
 });
 

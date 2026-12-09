@@ -114,6 +114,8 @@ let themePreferences = {
   uiScale: 100,
   shortcutScale: 100,
   hitokotoEnabled: true,
+  recentVisitsEnabled: true,
+  bookmarksEnabled: true,
   sleepControlEnabled: false,
   closeDuplicateNewTabsEnabled: false,
   autoFocusSearchEnabled: true,
@@ -213,6 +215,8 @@ function normalizeThemePreferences(input) {
     uiScale,
     shortcutScale,
     hitokotoEnabled: next.hitokotoEnabled !== false,
+    recentVisitsEnabled: next.recentVisitsEnabled !== false,
+    bookmarksEnabled: next.bookmarksEnabled !== false,
     sleepControlEnabled: next.sleepControlEnabled === true,
     closeDuplicateNewTabsEnabled: next.closeDuplicateNewTabsEnabled === true,
     autoFocusSearchEnabled: next.autoFocusSearchEnabled !== false,
@@ -494,6 +498,8 @@ function computeThemeSizeVars({ uiScale = 100, shortcutScale = 100 } = {}) {
   };
 }
 
+let lastAppliedContrastTone = '';
+
 function applyThemePreferences() {
   globalThis.TabHarborThemeStartup?.sync(themePreferences);
   const root = document.documentElement;
@@ -551,6 +557,10 @@ function applyThemePreferences() {
   // The video layer is owned by the wallpaper runtime (dashboard only). The
   // popup never loads it; optional chaining keeps this call free there.
   globalThis.TabHarborWallpaperRuntime?.sync?.(normalized);
+  if (lastAppliedContrastTone !== theme.tone) {
+    lastAppliedContrastTone = theme.tone;
+    globalThis.reapplyIconContrastClasses?.();
+  }
 }
 
 function getWallpaperSeedHue(preferences = themePreferences) {
@@ -642,6 +652,44 @@ function syncThemeMenuWallpaperControls(panel) {
   });
 }
 
+let themeMenuWasVisible = false;
+let themeMenuRenderedOnce = false;
+let lastThemeModeOptionsKey = '';
+let lastThemePaletteOptionsKey = '';
+let lastThemeWallpaperControlsKey = '';
+
+function syncThemeMenuVisibility(panel) {
+  if (!panel) return;
+  if (themeMenuOpen) {
+    if (themeMenuWasVisible) {
+      panel.hidden = false;
+      return;
+    }
+    themeMenuWasVisible = true;
+    panel.hidden = false;
+    panel.classList.remove('is-closing');
+    panel.classList.add('is-opening');
+    panel.addEventListener('animationend', () => panel.classList.remove('is-opening'), { once: true });
+    return;
+  }
+
+  if (!themeMenuWasVisible) {
+    panel.hidden = true;
+    return;
+  }
+  themeMenuWasVisible = false;
+  panel.classList.remove('is-opening');
+  panel.classList.add('is-closing');
+  const finish = () => {
+    panel.classList.remove('is-closing');
+    panel.hidden = true;
+  };
+  panel.addEventListener('animationend', finish, { once: true });
+  setTimeout(() => {
+    if (panel.classList.contains('is-closing')) finish();
+  }, 220);
+}
+
 function renderThemeMenu() {
   const trigger = document.getElementById('themeMenuTrigger');
   const modeOptions = document.getElementById('themeModeOptions');
@@ -667,49 +715,66 @@ function renderThemeMenu() {
   ) return;
 
   trigger.setAttribute('aria-expanded', String(themeMenuOpen));
-  panel.hidden = !themeMenuOpen;
+  syncThemeMenuVisibility(panel);
+  if (!themeMenuOpen && themeMenuRenderedOnce) {
+    return;
+  }
+  themeMenuRenderedOnce = true;
+
   const activeThemeMenuTab = themeMenuActiveTab === 'features' ? 'features' : 'appearance';
-  transparencyRange.value = String(themePreferences.surfaceOpacity);
+  const nextOpacityStr = String(themePreferences.surfaceOpacity);
+  if (transparencyRange.value !== nextOpacityStr) transparencyRange.value = nextOpacityStr;
   transparencyValue.textContent = `${themePreferences.surfaceOpacity}%`;
-  uiScaleRange.value = String(themePreferences.uiScale);
+  const nextUiScaleStr = String(themePreferences.uiScale);
+  if (uiScaleRange.value !== nextUiScaleStr) uiScaleRange.value = nextUiScaleStr;
   uiScaleValue.textContent = `${themePreferences.uiScale}%`;
-  shortcutScaleRange.value = String(themePreferences.shortcutScale);
+  const nextShortcutScaleStr = String(themePreferences.shortcutScale);
+  if (shortcutScaleRange.value !== nextShortcutScaleStr) shortcutScaleRange.value = nextShortcutScaleStr;
   shortcutScaleValue.textContent = `${themePreferences.shortcutScale}%`;
 
-  modeOptions.innerHTML = THEME_MODE_ORDER.map(id => `
-    <button
-      class="theme-mode-option ${themePreferences.mode === id ? 'is-active' : ''}"
-      type="button"
-      data-action="select-theme-mode"
-      data-theme-mode="${id}"
-      aria-pressed="${themePreferences.mode === id}"
-    >${themeT ? themeT(THEME_MODE_LABEL_KEYS[id]) : id}</button>
-  `).join('');
+  const localeTag = globalThis.TabHarborI18n?.locale || 'en';
+  const modeOptionsKey = `${themePreferences.mode}|${localeTag}`;
+  if (modeOptionsKey !== lastThemeModeOptionsKey || !modeOptions.innerHTML) {
+    lastThemeModeOptionsKey = modeOptionsKey;
+    modeOptions.innerHTML = THEME_MODE_ORDER.map(id => `
+      <button
+        class="theme-mode-option ${themePreferences.mode === id ? 'is-active' : ''}"
+        type="button"
+        data-action="select-theme-mode"
+        data-theme-mode="${id}"
+        aria-pressed="${themePreferences.mode === id}"
+      >${themeT ? themeT(THEME_MODE_LABEL_KEYS[id]) : id}</button>
+    `).join('');
+  }
 
-  options.innerHTML = THEME_PALETTE_ORDER.map(id => {
-    const family = getThemeFamilyDefinition(id);
-    const isActive = themePreferences.colorSource !== 'wallpaper' && themePreferences.paletteId === id;
-    return `
-    <button
-      class="theme-option ${isActive ? 'is-active' : ''}"
-      type="button"
-      data-action="select-theme"
-      data-palette-id="${id}"
-      aria-pressed="${isActive}"
-      style="${getPalettePreviewStyle(id)}"
-    >
-      <span class="theme-option-main">
-        <span class="theme-option-swatch" aria-hidden="true"></span>
-        <span>
-          <span class="theme-option-name">${themeEscapeHtml ? themeEscapeHtml(family.name) : family.name}</span>
+  const paletteOptionsKey = `${themePreferences.colorSource}|${themePreferences.paletteId}|${themePreferences.mode}|${localeTag}`;
+  if (paletteOptionsKey !== lastThemePaletteOptionsKey || !options.innerHTML) {
+    lastThemePaletteOptionsKey = paletteOptionsKey;
+    options.innerHTML = THEME_PALETTE_ORDER.map(id => {
+      const family = getThemeFamilyDefinition(id);
+      const isActive = themePreferences.colorSource !== 'wallpaper' && themePreferences.paletteId === id;
+      return `
+      <button
+        class="theme-option ${isActive ? 'is-active' : ''}"
+        type="button"
+        data-action="select-theme"
+        data-palette-id="${id}"
+        aria-pressed="${isActive}"
+        style="${getPalettePreviewStyle(id)}"
+      >
+        <span class="theme-option-main">
+          <span class="theme-option-swatch" aria-hidden="true"></span>
+          <span>
+            <span class="theme-option-name">${themeEscapeHtml ? themeEscapeHtml(family.name) : family.name}</span>
+          </span>
         </span>
-      </span>
-      <span class="theme-option-check" aria-hidden="true">
-        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2.2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="m5 13 4 4L19 7" /></svg>
-      </span>
-    </button>
-  `;
-  }).join('');
+        <span class="theme-option-check" aria-hidden="true">
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2.2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="m5 13 4 4L19 7" /></svg>
+        </span>
+      </button>
+    `;
+    }).join('');
+  }
 
   panel.querySelectorAll('[data-theme-menu-panel]').forEach(item => {
     const isActive = item.dataset.themeMenuPanel === activeThemeMenuTab;
@@ -721,7 +786,11 @@ function renderThemeMenu() {
     item.setAttribute('aria-selected', String(isActive));
   });
 
-  syncThemeMenuWallpaperControls(panel);
+  const wallpaperControlsKey = `${themePreferences.colorSource}|${themePreferences.backgroundType}|${themePreferences.material}|${themePreferences.materialIntensity}|${themePreferences.wallpaperOverlay}|${themePreferences.videoPlayback}|${Boolean(themePreferences.customBackground)}|${Boolean(themePreferences.videoPoster || themePreferences.videoMeta)}|${themePreferences.wallpaperAccent?.seedHue || ''}|${localeTag}`;
+  if (wallpaperControlsKey !== lastThemeWallpaperControlsKey) {
+    lastThemeWallpaperControlsKey = wallpaperControlsKey;
+    syncThemeMenuWallpaperControls(panel);
+  }
 }
 
 async function getQuickShortcuts() {
@@ -1477,6 +1546,15 @@ async function renderQuickShortcuts() {
   if (!list) return;
 
   const shortcuts = await getQuickShortcuts();
+  // With no shortcuts the row used to show only the "+ add" tile; the right
+  // rail now shows recent visits there instead, so hide the empty row.
+  const section = document.getElementById('quickTabsSection');
+  if (section) section.hidden = shortcuts.length === 0;
+  if (!shortcuts.length) {
+    lastQuickShortcutsRenderKey = '';
+    if (list.innerHTML) list.innerHTML = '';
+    return;
+  }
   const renderKey = `${JSON.stringify(shortcuts)}|${getQuickShortcutCols()}`;
   if (renderKey === lastQuickShortcutsRenderKey && list.innerHTML) return;
   lastQuickShortcutsRenderKey = renderKey;
@@ -1726,7 +1804,7 @@ async function renderTabPickerPanel() {
 
   let html = '';
   for (const [domain, tabs] of byDomain) {
-    html += `<div class="tab-picker-group-label">${friendlyDomain(domain) || domain}</div>`;
+    html += `<div class="tab-picker-group"><div class="tab-picker-group-label">${friendlyDomain(domain) || domain}</div>`;
     for (const tab of tabs) {
       const tabId = String(tab.id);
       const isSelected = tabPickerSelectedIds.has(tabId);
@@ -1759,6 +1837,7 @@ async function renderTabPickerPanel() {
         ${actionIcon}
       </div>`;
     }
+    html += '</div>';
   }
 
   listEl.innerHTML = html;
@@ -1876,6 +1955,7 @@ document.addEventListener('click', async (e) => {
   if (action === 'add-quick-shortcut') {
     e.preventDefault();
     e.stopImmediatePropagation();
+    if (themeMenuOpen) setThemeMenuOpen(false, { restoreFocus: false });
     openTabPicker(actionEl);
     return;
   }
