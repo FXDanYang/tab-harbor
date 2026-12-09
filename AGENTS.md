@@ -36,6 +36,7 @@ This file captures project-level design and implementation constraints for agent
    - `ui-helpers.js`
    - `theme-controls.js`
    - `drawer-manager.js`
+   - `bookmarks.js` (bookmark tree, search and panel; loads before the runtime)
    - `dashboard-runtime.js`
 
 ## Refactor Safety
