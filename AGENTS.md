@@ -39,6 +39,9 @@ This file captures project-level design and implementation constraints for agent
    - `bookmarks.js` (bookmark tree, search and panel; loads before the runtime)
    - `tab-preview.js` (hover preview card and its listeners; loads before the runtime)
    - `recent-visits.js` (right-rail recent pages; loads before the runtime)
+   - `hitokoto.js` (quote cache and background refresh)
+   - `shortcuts-help.js` (keyboard guide dialog)
+   - `link-tools.js` (copy links, notes handoff, bookmark pinning, focus mode)
    - `tab-cards.js` (open-tab cards, nav circles and the desk settings markup)
    - `search-suggestions-ui.js` (search dropdown; loads after the runtime)
    - `dashboard-runtime.js`

@@ -132,10 +132,6 @@ let openTabs = [];
 // Persisted so the choice survives reloads and new tabs.
 const OPEN_TABS_SCOPE_KEY = 'openTabsScope';
 let openTabsScope = 'window';
-// Focus mode hides the workspace around the greeting, search and quick links.
-// It is intentionally per-page-load: opening a new tab should return to the
-// full desk unless the user asks again.
-let zenModeEnabled = false;
 let allOpenTabIds = [];
 // A failed Chrome query must never be interpreted as proof that every tab was
 // closed. Session-group pruning is destructive, so it requires this snapshot.
@@ -242,8 +238,6 @@ let dashboardStartupTabChangeIgnoreUntil = 0;
 const ENTRY_ANIMATIONS_CLASS = 'entry-animations-enabled';
 let entryAnimationsTimer = null;
 const CHROME_TAB_GROUPS_DEBUG_KEY = 'chromeTabGroupsDebug';
-const HITOKOTO_CACHE_KEY = 'hitokotoCache';
-const HITOKOTO_CACHE_LIMIT = 5;
 
 function reorderVisibleItemsByIds(items, orderIds, includeItem) {
   if (reorderSubsetByIds) {
@@ -821,94 +815,6 @@ function ensureManualDropGroup(state, targetGroupKey) {
     groupId: created.group.id,
     groupName: created.group.name,
   };
-}
-
-/* ----------------------------------------------------------------
-   Hitokoto helper
-   ---------------------------------------------------------------- */
-
-async function fetchHitokoto(timeoutMs = 3000) {
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-    const response = await fetch('https://v1.hitokoto.cn/', { signal: controller.signal });
-    clearTimeout(timeoutId);
-    if (!response || !response.ok) return null;
-    const data = await response.json();
-    return data || null;
-  } catch (err) {
-    return null;
-  }
-}
-
-function normalizeHitokotoEntry(data) {
-  if (!data || typeof data !== 'object') return null;
-  const hitokoto = String(data.hitokoto || '').trim();
-  if (!hitokoto) return null;
-  return {
-    hitokoto,
-    from_who: String(data.from_who || '').trim(),
-    from: String(data.from || '').trim(),
-  };
-}
-
-function getHitokotoCache() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(HITOKOTO_CACHE_KEY) || '[]');
-    if (!Array.isArray(parsed)) return [];
-    return parsed.map(normalizeHitokotoEntry).filter(Boolean).slice(0, HITOKOTO_CACHE_LIMIT);
-  } catch (_err) {
-    return [];
-  }
-}
-
-function saveHitokotoCache(nextEntries) {
-  try {
-    const entries = Array.isArray(nextEntries) ? nextEntries : [];
-    localStorage.setItem(HITOKOTO_CACHE_KEY, JSON.stringify(entries.slice(0, HITOKOTO_CACHE_LIMIT)));
-  } catch (_err) {
-    // Cache writes are best-effort; the dashboard should stay usable without them.
-  }
-}
-
-function addHitokotoToCache(data) {
-  const entry = normalizeHitokotoEntry(data);
-  if (!entry) return null;
-  const existing = getHitokotoCache().filter(item => item.hitokoto !== entry.hitokoto);
-  saveHitokotoCache([entry, ...existing]);
-  return entry;
-}
-
-function setHitokotoContent(textEl, fromEl, data) {
-  const entry = normalizeHitokotoEntry(data);
-  if (!entry || !textEl || !fromEl) return false;
-  textEl.textContent = entry.hitokoto;
-  const from = [entry.from_who, entry.from].filter(Boolean).join(' · ');
-  fromEl.textContent = from ? ` — ${from}` : '';
-  return true;
-}
-
-function renderCachedHitokoto(textEl, fromEl) {
-  return setHitokotoContent(textEl, fromEl, getHitokotoCache()[0]);
-}
-
-function refreshHitokotoInBackground(textEl, fromEl) {
-  fetchHitokoto().then(data => {
-    if (typeof themePreferences !== 'undefined' && themePreferences.hitokotoEnabled === false) return;
-    const entry = addHitokotoToCache(data);
-    if (!entry) return;
-    if (setHitokotoContent(textEl, fromEl, entry)) {
-      const hitokotoEl = document.getElementById('hitokoto');
-      if (hitokotoEl) hitokotoEl.style.display = '';
-    }
-  }).catch(() => { /* silently fail */ });
-}
-
-function warmHitokotoCacheInBackground() {
-  fetchHitokoto().then(data => {
-    if (typeof themePreferences !== 'undefined' && themePreferences.hitokotoEnabled === false) return;
-    addHitokotoToCache(data);
-  }).catch(() => { /* silently fail */ });
 }
 
 async function loadOpenTabsScope() {
@@ -4327,124 +4233,6 @@ function updateOpenTabsStat(realTabs = getRealTabs()) {
 }
 
 
-async function appendTabsToScratchpad(tabs = []) {
-  const text = buildGroupLinksText(tabs, { markdown: true });
-  if (!text) {
-    showToast(runtimeT ? runtimeT('copyGroupLinksEmpty') : 'No links to copy');
-    return;
-  }
-  try {
-    const stored = await chrome.storage.local.get('deskScratchpad');
-    const base = String(stored?.deskScratchpad || '').replace(/\s+$/, '');
-    const next = base ? `${base}\n\n${text}` : text;
-    await chrome.storage.local.set({ deskScratchpad: next });
-    const input = document.getElementById('deskScratchpadInput');
-    if (input) {
-      input.value = next;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    }
-    if (typeof switchDeskDrawerView === 'function') await switchDeskDrawerView('todos');
-    if (typeof setDeferredPanelOpen === 'function') setDeferredPanelOpen(true);
-    showToast(runtimeT
-      ? runtimeT('toastLinksAddedToNotes', { count: text.split('\n').length })
-      : 'Added to notes');
-  } catch {
-    showToast(runtimeT ? runtimeT('toastNoteSaveFailed') : 'Could not update notes');
-  }
-}
-
-function buildGroupLinksText(tabs = [], { markdown = true } = {}) {
-  const lines = [];
-  const seen = new Set();
-  for (const tab of tabs) {
-    const url = String(tab?.url || '').trim();
-    if (!url || seen.has(url)) continue;
-    seen.add(url);
-    const title = String(tab?.title || '').trim() || url;
-    lines.push(markdown
-      ? `- [${title.replace(/([\[\]])/g, '\\$1')}](${url})`
-      : url);
-  }
-  return lines.join('\n');
-}
-
-async function pinBookmarkAsQuickShortcut(url, label = '') {
-  const controls = globalThis.TabOutThemeControls;
-  const cleanUrl = String(url || '').trim();
-  if (!cleanUrl) return;
-  if (!controls?.getQuickShortcuts || !controls?.saveQuickShortcuts) {
-    showToast(runtimeT ? runtimeT('toastBookmarkPinFailed') : 'Could not add quick link');
-    return;
-  }
-  try {
-    const shortcuts = await controls.getQuickShortcuts();
-    if (shortcuts.some(item => item.url === cleanUrl)) {
-      showToast(runtimeT ? runtimeT('toastBookmarkAlreadyPinned') : 'Already a quick link');
-      return;
-    }
-    await controls.saveQuickShortcuts([
-      ...shortcuts,
-      { url: cleanUrl, label: String(label || '').trim(), icon: '', iconKind: 'site' },
-    ]);
-    if (typeof renderQuickShortcuts === 'function') await renderQuickShortcuts();
-    showToast(runtimeT ? runtimeT('toastBookmarkPinned') : 'Pinned as quick link');
-  } catch {
-    showToast(runtimeT ? runtimeT('toastBookmarkPinFailed') : 'Could not add quick link');
-  }
-}
-
-async function copyGroupLinks(tabs = [], { markdown = true } = {}) {
-  const text = buildGroupLinksText(tabs, { markdown });
-  if (!text) {
-    showToast(runtimeT ? runtimeT('copyGroupLinksEmpty') : 'No links to copy');
-    return false;
-  }
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    showToast(runtimeT ? runtimeT('toastCopyFailed') : 'Could not copy');
-    return false;
-  }
-  const count = text.split('\n').length;
-  showToast(runtimeT
-    ? runtimeT(markdown ? 'toastGroupLinksCopiedMarkdown' : 'toastGroupLinksCopiedUrls', { count })
-    : `Copied ${count} links`);
-  return true;
-}
-
-function applyZenModeState() {
-  document.body.classList.toggle('zen-mode', zenModeEnabled);
-  const trigger = document.getElementById('zenModeTrigger');
-  if (!trigger) return;
-  trigger.setAttribute('aria-pressed', zenModeEnabled ? 'true' : 'false');
-  trigger.classList.toggle('is-active', zenModeEnabled);
-}
-
-function setThemeAdvancedOpen(open) {
-  themeAdvancedOpen = Boolean(open);
-  const panel = document.getElementById('themeMenuAppearancePanel');
-  if (panel) panel.dataset.advancedOpen = themeAdvancedOpen ? 'true' : 'false';
-  document.querySelectorAll('[data-action="toggle-theme-advanced"]').forEach(button => {
-    button.setAttribute('aria-expanded', String(themeAdvancedOpen));
-  });
-}
-
-function setZenMode(enabled) {
-  const next = Boolean(enabled);
-  if (next === zenModeEnabled) return;
-  zenModeEnabled = next;
-  if (next) {
-    // Focus mode is a dead end if a floating panel stays open behind it.
-    if (typeof setThemeMenuOpen === 'function') setThemeMenuOpen(false);
-    if (typeof setDeferredPanelOpen === 'function') setDeferredPanelOpen(false);
-    if (typeof setLeftDrawerOpen === 'function') setLeftDrawerOpen(false);
-  }
-  applyZenModeState();
-  showToast(runtimeT
-    ? runtimeT(next ? 'zenModeOn' : 'zenModeOff')
-    : (next ? 'Focus mode · press F to exit' : 'Focus mode off'));
-}
-
 /* ----------------------------------------------------------------
    MAIN DASHBOARD RENDERER
    ---------------------------------------------------------------- */
@@ -6177,58 +5965,6 @@ document.addEventListener('click', (e) => {
     setShortcutsHelpOpen(false);
   }
 });
-
-let shortcutsHelpOpen = false;
-let shortcutsHelpFocusReturnEl = null;
-
-function renderShortcutsHelpGrid() {
-  const grid = document.getElementById('shortcutsHelpGrid');
-  if (!grid) return;
-  const rows = [
-    ['/', '⌘K', runtimeT ? runtimeT('shortcutKeySearch') : 'Focus search'],
-    ['j', 'k', runtimeT ? runtimeT('shortcutKeyNextPrevTab') : 'Next / previous tab'],
-    ['[', ']', runtimeT ? runtimeT('shortcutKeyNextPrevGroup') : 'Next / previous group'],
-    ['Enter', '', runtimeT ? runtimeT('shortcutKeyOpenTab') : 'Open focused tab'],
-    ['Space', '', runtimeT ? runtimeT('shortcutKeySelectTab') : 'Toggle selection'],
-    ['c', '', runtimeT ? runtimeT('shortcutKeyCopyUrl') : 'Copy focused link'],
-    ['x', '', runtimeT ? runtimeT('shortcutKeyCloseTab') : 'Close focused tab'],
-    ['z', '', runtimeT ? runtimeT('shortcutKeySleepTab') : 'Sleep focused tab'],
-    ['r', '', runtimeT ? runtimeT('shortcutKeyLeftDrawer') : 'Recently closed drawer'],
-    ['d', '', runtimeT ? runtimeT('shortcutKeyRightDrawer') : 'Watchlist & notes drawer'],
-    ['f', '', runtimeT ? runtimeT('shortcutKeyFocusMode') : 'Focus mode'],
-    ['Esc', '', runtimeT ? runtimeT('shortcutKeyDismiss') : 'Close panel or clear focus'],
-    ['?', '', runtimeT ? runtimeT('shortcutKeyHelp') : 'Show this guide'],
-  ];
-  grid.innerHTML = rows.map(([k1, k2, desc]) => `
-    <div class="shortcuts-help-row">
-      <span class="shortcuts-help-keys">
-        <kbd>${k1}</kbd>${k2 ? `<kbd>${k2}</kbd>` : ''}
-      </span>
-      <span class="shortcuts-help-desc">${runtimeEscapeHtml ? runtimeEscapeHtml(desc) : desc}</span>
-    </div>`).join('');
-}
-
-function setShortcutsHelpOpen(nextOpen, { restoreFocus = false } = {}) {
-  const backdrop = document.getElementById('shortcutsHelpBackdrop');
-  const dialog = document.getElementById('shortcutsHelpDialog');
-  if (!backdrop || !dialog) return;
-  const shouldOpen = Boolean(nextOpen);
-  if (shouldOpen) {
-    shortcutsHelpFocusReturnEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    renderShortcutsHelpGrid();
-  }
-  shortcutsHelpOpen = shouldOpen;
-  backdrop.hidden = !shouldOpen;
-  dialog.hidden = !shouldOpen;
-  if (shouldOpen) {
-    dialog.focus({ preventScroll: true });
-    return;
-  }
-  if (restoreFocus) {
-    shortcutsHelpFocusReturnEl?.focus?.({ preventScroll: true });
-  }
-  shortcutsHelpFocusReturnEl = null;
-}
 
 let keyboardFocusedChipKey = '';
 let keyboardFocusedGroupId = '';
