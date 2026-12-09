@@ -16,6 +16,7 @@ const tabCardsJs = fs.readFileSync(path.join(__dirname, 'tab-cards.js'), 'utf8')
 const hitokotoJs = fs.readFileSync(path.join(__dirname, 'hitokoto.js'), 'utf8');
 const shortcutsHelpJs = fs.readFileSync(path.join(__dirname, 'shortcuts-help.js'), 'utf8');
 const linkToolsJs = fs.readFileSync(path.join(__dirname, 'link-tools.js'), 'utf8');
+const sessionPickerJs = fs.readFileSync(path.join(__dirname, 'session-picker.js'), 'utf8');
 // Bookmarks, the tab preview and recent visits live in their own classic
 // scripts now; source-level assertions run over all runtime files so the
 // split does not duplicate every expectation.
@@ -29,6 +30,7 @@ const runtimeJs = [
   hitokotoJs,
   shortcutsHelpJs,
   linkToolsJs,
+  sessionPickerJs,
 ].join('\n');
 const themeJs = ['theme-math.js', 'theme-palettes.js', 'theme-controls.js']
   .map(file => fs.readFileSync(path.join(__dirname, file), 'utf8')).join('\n');

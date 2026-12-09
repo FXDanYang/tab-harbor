@@ -42,6 +42,7 @@ This file captures project-level design and implementation constraints for agent
    - `hitokoto.js` (quote cache and background refresh)
    - `shortcuts-help.js` (keyboard guide dialog)
    - `link-tools.js` (copy links, notes handoff, bookmark pinning, focus mode)
+   - `session-picker.js` (save-session picker markup and selection state)
    - `tab-cards.js` (open-tab cards, nav circles and the desk settings markup)
    - `search-suggestions-ui.js` (search dropdown; loads after the runtime)
    - `dashboard-runtime.js`
