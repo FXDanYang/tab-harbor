@@ -24,7 +24,7 @@ Tab Harbor turns Chrome's new tab page into a place where you can keep working. 
 - **You can still organize things around your own workflow.** When domain-based grouping is not enough, you can create manual groups, keep common quick links around, and jump back to the right section from the top icon rail.
 - **Saved tabs now behave more like sessions.** You can choose what to save, add tabs to an existing saved session, restore them later, and keep the overview tidy with collapsed session groups when you do not need every tab in front of you.
 - **Todos stay close, but out of the way.** The drawer lets you create, edit, delete, search, and archive todos without leaving the page.
-- **It keeps getting calmer without getting heavier.** You can switch themes, tune transparency, adjust text and shortcut size, set a custom background, sleep inactive tabs, and clean duplicate tabs with one click, while everything still stays in `chrome.storage.local` with no backend or account.
+- **It keeps getting calmer without getting heavier.** You can switch themes, toggle **Minimal mode** (`F`), tune settings under **Fine-tuning**, copy group links as Markdown, pin bookmarks to quick links, sleep inactive tabs, and clean duplicate tabs with one click, while everything still stays in `chrome.storage.local` with no backend or account.
 
 ## 🖼️ Feature Tour
 
@@ -47,7 +47,7 @@ Tab Harbor turns Chrome's new tab page into a place where you can keep working. 
 
 ### Unified tab management
 
-Tab Harbor organizes tabs more like a workspace: **domain-based groups, manual groups, quick access links, and fast jumping from the top icon rail**. If you want to clean up the browser a bit more, you can **also remove duplicate tabs with one click**.
+Tab Harbor organizes tabs more like a workspace: **domain-based groups, manual groups, quick access links, one-click Markdown link export, and fast jumping from the top icon rail**. If you want to clean up the browser a bit more, you can **also remove duplicate tabs with one click** or enter **Minimal mode** (`F`) to keep only the greeting and search bar.
 
 ### Saved sessions
 
@@ -65,7 +65,7 @@ Appearance also offers **local wallpaper colors**, adjustable seed hue, **Defaul
 
 ### Search with a head start
 
-The search field focuses itself whenever the Tab Harbor tab comes to the front, so "new tab → type → Enter" needs no click. Once you start typing, inline suggestions appear drawn from **open tabs, quick links, saved sessions, and your recent history** — pick an open tab to switch to it (Ctrl/Cmd-click opens a duplicate in a new tab), or pick any other suggestion to open it in a new tab. Keyboard arrows, Enter, and Escape work as expected. The panel stays quiet until you type, so the desk never shouts at you.
+The search field focuses itself whenever the Tab Harbor tab comes to the front, so "new tab → type → Enter" needs no click. Once you start typing, inline suggestions appear drawn from **open tabs, quick links, bookmarks, saved sessions, and your recent history** — with a **cross-window radar** badge when a match is already open in another window. Pick an open tab to switch to it (Ctrl/Cmd-click opens a duplicate in a new tab), or pick any other suggestion to open it in a new tab. Keyboard arrows, Enter, and Escape work as expected. The panel stays quiet until you type, so the desk never shouts at you.
 
 <table>
   <tr>
@@ -81,6 +81,30 @@ The search field focuses itself whenever the Tab Harbor tab comes to the front, 
 ### Manual sleep control
 
 When you want to slow a tab down without losing it, you can **sleep individual tabs or put an entire group to sleep from the workspace itself**.
+
+### Minimal mode, side drawers & v3.0.0 additions
+
+<table>
+  <tr>
+    <td width="33.33%" valign="top">
+      <strong>Minimal mode (<code>F</code>)</strong><br><br>
+      <img src="assets/readme/feature-minimal-mode.png" alt="Minimal mode" width="100%">
+    </td>
+    <td width="33.33%" valign="top">
+      <strong>Left drawer · Recently closed</strong><br><br>
+      <img src="assets/readme/feature-left-drawer.png" alt="Recently closed drawer" width="100%">
+    </td>
+    <td width="33.33%" valign="top">
+      <strong>Desk settings · Fine-tuning</strong><br><br>
+      <img src="assets/readme/feature-desk-settings.png" alt="Desk settings fine-tuning" width="100%">
+    </td>
+  </tr>
+</table>
+
+- **Minimal mode (`F`)**: Hides the tab workspace, drawers, and top navigation pills to leave only the greeting, quote, and search bar.
+- **Left & right side drawers**: Quickly restore recently closed tabs/windows from the left drawer, or manage saved workspaces, reading list, and todos/notes from the right drawer.
+- **Group Markdown export & notes handoff**: Copy any group's links as Markdown (or Shift-click for plain URLs), or send selected tabs straight into notes.
+- **Bookmark pinning & cross-window radar**: Pin any bookmark into quick links, and see an "Other window" badge when a search result is already open elsewhere.
 
 ## 🌊 Why It Feels Different
 
