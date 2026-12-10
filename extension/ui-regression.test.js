@@ -1899,6 +1899,19 @@ test('keyboard focus receives explicit visible treatment', () => {
   assert.match(css, /\.header-search-input:focus-visible\s*\{[\s\S]*outline:\s*none;[\s\S]*box-shadow:\s*none;/);
 });
 
+test('keyboard navigation scrolls the list, not the page, and never yanks the nav strip', () => {
+  // Rows still scroll themselves into view.
+  assert.match(runtimeJs, /targetChip\.scrollIntoView\(\{ behavior: prefersReducedMotion\(\) \? 'auto' : 'smooth', block: 'nearest' \}\)/);
+  // The matching top-nav circle is revealed by scrolling the strip
+  // horizontally only. scrollIntoView on the circle also scrolled the page to
+  // the top, which made arrow-key navigation bounce between the circles and
+  // the row being focused.
+  assert.match(runtimeJs, /const navList = navBtn\?\.closest\('\.group-nav-list'\);/);
+  assert.match(runtimeJs, /navList\.scrollLeft -= \(listRect\.left - btnRect\.left\) \+ 12;/);
+  assert.match(runtimeJs, /navList\.scrollLeft \+= \(btnRect\.right - listRect\.right\) \+ 12;/);
+  assert.doesNotMatch(runtimeJs, /navBtn\?\.scrollIntoView/);
+});
+
 test('drawer tab hover and todo title typography stay aligned with theme system', () => {
   const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
 

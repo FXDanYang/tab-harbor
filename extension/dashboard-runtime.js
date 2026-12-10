@@ -5702,7 +5702,20 @@ function applyKeyboardElementFocus(targetChip, targetCard = null) {
     if (groupId) {
       const navBtn = document.querySelector(`.group-nav-button[data-nav-kind="open-tabs"][data-group-id="${CSS.escape(groupId)}"]`);
       navBtn?.classList.add('is-kb-focused');
-      navBtn?.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', inline: 'nearest', block: 'nearest' });
+      // Reveal the matching circle inside the nav strip only. scrollIntoView
+      // here would also scroll the page to the strip, which fought the chip
+      // scroll below and made arrow-key navigation bounce between the top
+      // circles and the list.
+      const navList = navBtn?.closest('.group-nav-list');
+      if (navBtn && navList) {
+        const btnRect = navBtn.getBoundingClientRect();
+        const listRect = navList.getBoundingClientRect();
+        if (btnRect.left < listRect.left) {
+          navList.scrollLeft -= (listRect.left - btnRect.left) + 12;
+        } else if (btnRect.right > listRect.right) {
+          navList.scrollLeft += (btnRect.right - listRect.right) + 12;
+        }
+      }
     }
     if (!targetChip) {
       card.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
