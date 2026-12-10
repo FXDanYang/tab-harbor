@@ -4,6 +4,29 @@ This is a personal, non-official fork of
 [Tab Harbor](https://github.com/V-IOLE-T/tab-harbor) by Han Zheng (MIT).
 Version numbers below are fork versions, not upstream releases.
 
+## 3.0.2 — 2026-12-10
+
+### Fixed
+
+- Keyboard navigation wraps at the ends again; long top/bottom hops use a
+  capped fast scroll instead of a slow page-length glide.
+- Escape leaves the search field, and returning to the window keeps the
+  keyboard position instead of re-focusing search.
+- Expanding "+N more" with the keyboard no longer draws a native focus ring on
+  the drag handle.
+- Adding or removing a quick link re-measures the bookmarks panel immediately;
+  the rail no longer needs a refresh to grow or shrink.
+
+### Changed
+
+- Quick-link tiles are smaller (36px shell / 18px icon) and request 64px
+  favicon sources, which removes the pixelated edges.
+- Arrow keys switch collections; left/right centers the target group's first
+  row, up/down centers the focused row.
+- Holding a navigation key is capped at one move per 80ms; `F` ignores key
+  repeat.
+- `[`/`]` and `←`/`→` share the same collection switching path.
+
 ## 3.0.1 — 2026-12-10
 
 ### Fixed
