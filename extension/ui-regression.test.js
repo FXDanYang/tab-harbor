@@ -641,7 +641,26 @@ test('desk settings separates appearance and feature controls', () => {
 
 test('manual sleep control places per-tab moon action first', () => {
   assert.match(runtimeJs, /function buildPageChipHtml\(tab, group, urlCounts = \{\}, collapsed = false\) \{[\s\S]*<div class="chip-actions">\s*\$\{sleepControlEnabled && !tab\.active && !tab\.discarded && !isPlaceholder \? `<button class="chip-action chip-discard"[\s\S]*<button class="chip-action chip-session-save"/);
-  assert.match(runtimeJs, /const pageChips = orderedTabs\.map\(\(tab, index\) => buildPageChipHtml\(tab, group, urlCounts, index >= 8 && !isOverflowExpanded\)\)\.join\(''\)[\s\S]*buildOverflowChips\(extraCount\)/);
+  assert.match(runtimeJs, /const pageChips = orderedTabs\.map\(\(tab, index\) => buildPageChipHtml\(tab, group, urlCounts, index >= 8 && !isOverflowExpanded\)\)\.join\(''\)[\s\S]*buildOverflowChips\(extraCount, group\)/);
+});
+
+test('quick-link changes re-measure the bookmarks panel without a refresh', () => {
+  assert.match(bookmarksJs, /function observeBookmarksHeightSources\(\)/);
+  assert.match(bookmarksJs, /new ResizeObserver\(\(\) => \{/);
+  assert.match(bookmarksJs, /observeBookmarksHeightSources\(\);/);
+  // The quick-links renderer re-syncs the panel after adding or removing a row.
+  assert.match(themeJs, /const syncBookmarksHeight = \(\) => \{\s*if \(typeof syncBookmarksListHeight === 'function'\) syncBookmarksListHeight\(\);/);
+  assert.match(themeJs, /requestAnimationFrame\(syncBookmarksHeight\);/);
+});
+
+test('quick-link tiles stay compact and request larger favicon sources', () => {
+  const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+  assert.match(css, /--quick-shortcut-icon-wrap-size: 36px;/);
+  assert.match(css, /--quick-shortcut-icon-size: 18px;/);
+  assert.match(themeJs, /'--quick-shortcut-icon-size': `\$\{Math\.round\(18 \* shortcutRatio\)\}px`/);
+  // A 64px source downscaled to an 18px tile avoids the pixelated edges a
+  // 16/32px favicon showed when it was stretched to 22px.
+  assert.match(themeJs, /themeGetIconSources\(\{ url: shortcut\.url \}, 64\)/);
 });
 
 test('icon-only actions use themed tooltips instead of native title hovers', () => {
@@ -1900,8 +1919,16 @@ test('keyboard focus receives explicit visible treatment', () => {
 });
 
 test('keyboard navigation scrolls the list, not the page, and never yanks the nav strip', () => {
-  // Rows still scroll themselves into view.
-  assert.match(runtimeJs, /targetChip\.scrollIntoView\(\{ behavior: prefersReducedMotion\(\) \? 'auto' : 'smooth', block: 'nearest' \}\)/);
+  // Vertical navigation keeps the focused row near the middle of the page.
+  assert.match(runtimeJs, /if \(align === 'center'\) reveal\(targetChip, 'center'\);/);
+  // Switching collections centers the target card in the window.
+  assert.match(runtimeJs, /applyKeyboardElementFocus\(firstChip, targetCard, \{ align: 'group', fast: wrapped \}\);/);
+  assert.match(runtimeJs, /reveal\(targetChip \|\| targetCard \|\| card, 'center'\);/);
+  // Wrap / far jumps use a capped fast scroll instead of a full slow glide.
+  assert.match(runtimeJs, /function scrollElementIntoView\(el, block = 'center', \{ fast = false \} = \{\}\)/);
+  assert.match(runtimeJs, /const isLongJump = fast \|\| Math\.abs\(distance\) > viewport \* 1\.2;/);
+  assert.match(runtimeJs, /\? Math\.min\(220, Math\.max\(140/);
+  assert.match(runtimeJs, /const wrapped = Math\.abs\(nextIdx - idx\) > 1;/);
   // The matching top-nav circle is revealed by scrolling the strip
   // horizontally only. scrollIntoView on the circle also scrolled the page to
   // the top, which made arrow-key navigation bounce between the circles and
@@ -1910,6 +1937,37 @@ test('keyboard navigation scrolls the list, not the page, and never yanks the na
   assert.match(runtimeJs, /navList\.scrollLeft -= \(listRect\.left - btnRect\.left\) \+ 12;/);
   assert.match(runtimeJs, /navList\.scrollLeft \+= \(btnRect\.right - listRect\.right\) \+ 12;/);
   assert.doesNotMatch(runtimeJs, /navBtn\?\.scrollIntoView/);
+  // Left/right arrows switch collections just like [ and ].
+  assert.match(runtimeJs, /if \(e\.key === '\]' \|\| e\.key === 'ArrowRight'\)/);
+  assert.match(runtimeJs, /if \(e\.key === '\[' \|\| e\.key === 'ArrowLeft'\)/);
+  // The "+N more" expander joins keyboard navigation and opens with Enter/Space.
+  assert.match(runtimeJs, /#openTabsMissions \.page-chip-overflow/);
+  assert.match(runtimeJs, /data-kb-overflow-key="\$\{safeOverflowKey\}"/);
+  assert.match(runtimeJs, /function expandOverflowChipFromKeyboard\(chip\)/);
+  assert.match(runtimeJs, /if \(chip\.dataset\.action === 'expand-chips'\) \{\s*expandOverflowChipFromKeyboard\(chip\);/);
+});
+
+test('keyboard focus survives window switches and Escape leaves the search field', () => {
+  // Arrow keys wrap around at the ends: up on the first row lands on the last,
+  // right on the last group returns to the first.
+  assert.match(runtimeJs, /const nextIdx = \(idx \+ delta \+ chips\.length\) % chips\.length;/);
+  assert.match(runtimeJs, /const nextIdx = \(currentIdx \+ delta \+ cards\.length\) % cards\.length;/);
+
+  // Escape closes the panel, blurs the field and stops later auto-focus.
+  assert.match(searchUiJs, /searchAutoFocusDismissed = true;/);
+  assert.match(searchUiJs, /if \(input\) input\.blur\(\);/);
+  assert.match(searchUiJs, /searchAutoFocusDismissed\) return false;/);
+
+  // Held navigation keys repeat at a capped rate; F ignores repeats.
+  assert.match(runtimeJs, /const KEYBOARD_NAV_REPEAT_MS = 80;/);
+  assert.match(runtimeJs, /function allowKeyboardNavRepeat\(event\)/);
+  assert.match(runtimeJs, /if \(!allowKeyboardNavRepeat\(e\)\) return;/);
+  assert.match(runtimeJs, /if \(e\.repeat\) return;\s*setZenMode/);
+
+  // A re-render while the window was hidden restores the row highlight
+  // without scrolling the page.
+  assert.match(runtimeJs, /function restoreKeyboardFocusHighlight\(\)/);
+  assert.match(runtimeJs, /if \(typeof restoreKeyboardFocusHighlight === 'function'\) restoreKeyboardFocusHighlight\(\);/);
 });
 
 test('drawer tab hover and todo title typography stay aligned with theme system', () => {

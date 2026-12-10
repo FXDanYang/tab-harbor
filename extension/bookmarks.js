@@ -390,6 +390,25 @@ window.addEventListener('scroll', () => {
   }
 }, { passive: true });
 
+let bookmarksHeightObserver = null;
+
+// Quick links / recent visits sit above the bookmarks panel; when they grow or
+// shrink (adding, deleting or reordering a shortcut, theme scale changes),
+// re-measure the panel so its list fills the freed space without a refresh.
+function observeBookmarksHeightSources() {
+  if (bookmarksHeightObserver || typeof ResizeObserver !== 'function') return;
+  const targets = [
+    document.getElementById('quickTabsSection'),
+    document.getElementById('recentVisitsSection'),
+  ].filter(Boolean);
+  if (!targets.length) return;
+  bookmarksHeightObserver = new ResizeObserver(() => {
+    clearTimeout(syncBookmarksListHeight.__timer);
+    syncBookmarksListHeight.__timer = setTimeout(syncBookmarksListHeight, 60);
+  });
+  targets.forEach(el => bookmarksHeightObserver.observe(el));
+}
+
 async function renderBookmarksPanel() {
   const section = document.getElementById('bookmarksPanel');
   const list = document.getElementById('bookmarksList');
@@ -442,6 +461,7 @@ async function renderBookmarksPanel() {
       lastBookmarksRenderHtml = nextHtml;
     }
     syncBookmarksListHeight();
+    observeBookmarksHeightSources();
     if (!wasHidden) {
       requestAnimationFrame(syncBookmarksListHeight);
     } else {
@@ -479,6 +499,7 @@ function subscribeBookmarkChanges() {
 
 globalThis.TabHarborBookmarks = {
   ensureBookmarksTreeData,
+  observeBookmarksHeightSources,
   getBookmarkSearchResults,
   groupBookmarkSearchResults,
   renderBookmarkSearchResults,

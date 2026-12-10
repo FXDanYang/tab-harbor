@@ -912,7 +912,7 @@ test('expanded overflow rows are full rows: handle, sort id, selection, drag', (
 test('expanded overflow state survives re-renders (drag commits, refreshes)', () => {
   assert.match(runtimeJs, /let expandedPageChipGroupKeys = new Set\(\);/);
   assert.match(runtimeJs, /const isOverflowExpanded = expandedPageChipGroupKeys\.has\(String\(group\.domain\)\);/);
-  assert.match(runtimeJs, /\(extraCount > 0 && !isOverflowExpanded \? buildOverflowChips\(extraCount\) : ''\)/);
+  assert.match(runtimeJs, /\(extraCount > 0 && !isOverflowExpanded \? buildOverflowChips\(extraCount, group\) : ''\)/);
   assert.match(runtimeJs, /if \(groupKey\) expandedPageChipGroupKeys\.add\(groupKey\);/);
   assert.match(runtimeJs, /for \(const key of expandedPageChipGroupKeys\) \{[\s\S]{0,200}expandedPageChipGroupKeys\.delete\(key\);/);
 });
@@ -950,7 +950,10 @@ test('Space on a focused handle keeps the native button activation (no keydown p
 });
 
 test('keyboard expansion hands focus to the first revealed row', () => {
-  assert.match(runtimeJs, /if \(e\.detail === 0\) \{\s*const firstHandle = collapsed\[0\]\?\.querySelector\('\[data-chip-drag-handle="tab"\]'\);\s*if \(firstHandle\) firstHandle\.focus\(\);/);
+  assert.match(runtimeJs, /if \(e\.detail === 0 && collapsed\[0\] && typeof applyKeyboardElementFocus === 'function'\) \{\s*applyKeyboardElementFocus\(collapsed\[0\], cardEl\);/);
+  // Keyboard expansion uses the row highlight, not a native focus ring on the
+  // drag handle (that drew a stray oval over the revealed row).
+  assert.doesNotMatch(runtimeJs, /firstHandle\.focus\(\)/);
 });
 
 // ---------------------------------------------------------------------------

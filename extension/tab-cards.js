@@ -96,9 +96,13 @@ function buildPageChipHtml(tab, group, urlCounts = {}, collapsed = false) {
     </div>`;
 }
 
-function buildOverflowChips(extraCount) {
+function buildOverflowChips(extraCount, group = null) {
+  const overflowKey = `overflow:${String(group?.domain || '')}`;
+  const safeOverflowKey = runtimeEscapeHtmlAttribute
+    ? runtimeEscapeHtmlAttribute(overflowKey)
+    : overflowKey.replace(/"/g, '&quot;');
   return `
-    <button type="button" class="page-chip page-chip-overflow clickable" data-action="expand-chips">
+    <button type="button" class="page-chip page-chip-overflow clickable" data-action="expand-chips" data-kb-overflow-key="${safeOverflowKey}">
       <span class="chip-text">${runtimeT ? runtimeT('moreCount', { count: extraCount }) : `+${extraCount} more`}</span>
     </button>`;
 }
@@ -162,7 +166,7 @@ function renderDomainCard(group) {
   // was expanded stay expanded across re-renders (drag commits, refreshes).
   const isOverflowExpanded = expandedPageChipGroupKeys.has(String(group.domain));
   const pageChips = orderedTabs.map((tab, index) => buildPageChipHtml(tab, group, urlCounts, index >= 8 && !isOverflowExpanded)).join('')
-    + (extraCount > 0 && !isOverflowExpanded ? buildOverflowChips(extraCount) : '');
+    + (extraCount > 0 && !isOverflowExpanded ? buildOverflowChips(extraCount, group) : '');
 
   const saveGroupButton = `
       <button class="group-action-icon" type="button" data-action="save-domain-session" data-domain-id="${stableId}" aria-label="${runtimeT ? runtimeT('saveGroupSession') : 'Save group session'}" data-tooltip="${runtimeT ? runtimeT('saveGroupSession') : 'Save group session'}">
@@ -1011,6 +1015,7 @@ function patchOpenTabsDomFromGroups(realTabs = getRealTabs(), changedGroupKeys =
   // markup; remember it or the summary re-render would swap every button.
   lastWorkspaceTopNavMarkup = renderGroupNavArea(domainGroups);
   renderOpenTabsSummary(realTabs);
+  if (typeof restoreKeyboardFocusHighlight === 'function') restoreKeyboardFocusHighlight();
 }
 
 async function buildDomainGroups(realTabs = getRealTabs()) {
@@ -1380,6 +1385,7 @@ function renderOpenTabsArea(realTabs = getRealTabs()) {
   // Re-apply the selection highlight and prune ids whose rows are gone; this
   // also re-syncs the batch bar so the header title stays consistent.
   refreshPageChipSelectionClasses();
+  if (typeof restoreKeyboardFocusHighlight === 'function') restoreKeyboardFocusHighlight();
 }
 
 async function renderOpenTabsLayout({ rebuildGroups = true, syncChrome = false, patchDom = false, changedGroupKeys = [] } = {}) {

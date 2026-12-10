@@ -530,6 +530,20 @@ async function handleSearchSuggestionKeydown(e) {
     return;
   }
 
+  if (e.key === 'Escape') {
+    // Escape leaves the field: close any open panel, drop focus to the page
+    // and stop the foreground auto-focus from reclaiming it when the user
+    // returns to this window. Arrow keys then navigate the workspace.
+    e.preventDefault();
+    e.stopPropagation();
+    searchAutoFocusDismissed = true;
+    cancelSearchFocusRetryIfInteracting();
+    if (searchSuggestionsOpen) closeSearchSuggestions();
+    const input = getSearchSuggestionsInput();
+    if (input) input.blur();
+    return;
+  }
+
   if (!searchSuggestionsOpen) return;
 
   if (e.key === 'ArrowDown') {
@@ -542,14 +556,10 @@ async function handleSearchSuggestionKeydown(e) {
     selectSearchSuggestionIndex(searchSuggestionsSelectedIndex - 1);
     return;
   }
-  if (e.key === 'Escape') {
-    e.preventDefault();
-    closeSearchSuggestions({ restoreFocus: true });
-    return;
-  }
 }
 
 function shouldAutoFocusSearchField() {
+  if (typeof searchAutoFocusDismissed !== 'undefined' && searchAutoFocusDismissed) return false;
   const active = document.activeElement;
   if (!active) return true;
   if (active.id === 'headerSearchInput') return false;
@@ -569,6 +579,10 @@ function shouldAutoFocusSearchField() {
 const SEARCH_FOCUS_RETRY_DELAYS_MS = [150, 400, 900, 1800, 3200, 5000];
 let searchFocusRetryTimer = null;
 let searchFocusRetryAttempt = 0;
+// Set when the user dismisses the search field (Escape) or interacts with the
+// workspace. Foreground auto-focus never runs again for this page load, so
+// returning to the window keeps whatever the user was focused on.
+let searchAutoFocusDismissed = false;
 
 function focusSearchFieldOnForeground() {
   // The auto-focus search toggle (Desk settings → Features) gates all
@@ -704,8 +718,9 @@ function setupSearchSuggestions() {
 
   // The user clicked into the page: they are using the workspace, not waiting
   // for the search field to claim focus. Stop the self-focus retry loop.
-  document.addEventListener('pointerdown', () => {
+  document.addEventListener('pointerdown', (e) => {
     cancelSearchFocusRetryIfInteracting();
+    if (!e.target.closest?.('#headerSearchForm')) searchAutoFocusDismissed = true;
   }, { capture: true, passive: true });
 
   // Same for keyboard navigation: once the user presses a key (Tab, arrows,
@@ -713,6 +728,7 @@ function setupSearchSuggestions() {
   // retry tick.
   document.addEventListener('keydown', () => {
     cancelSearchFocusRetryIfInteracting();
+    if (document.activeElement?.id !== 'headerSearchInput') searchAutoFocusDismissed = true;
   }, { capture: true, passive: true });
 
   // Refresh the panel when tabs change (openTabs re-render) so open-tab

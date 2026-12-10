@@ -493,10 +493,10 @@ function computeThemeSizeVars({ uiScale = 100, shortcutScale = 100 } = {}) {
     '--ui-font-24': scaledFont(24),
     '--ui-font-28': scaledFont(28),
     '--ui-font-40': scaledFont(40),
-    '--quick-shortcut-card-size': `${Math.round(76 * shortcutRatio)}px`,
-    '--quick-shortcut-shell-size': `${Math.round(40 * shortcutRatio)}px`,
-    '--quick-shortcut-icon-wrap-size': `${Math.round(40 * shortcutRatio)}px`,
-    '--quick-shortcut-icon-size': `${Math.round(22 * shortcutRatio)}px`,
+    '--quick-shortcut-card-size': `${Math.round(72 * shortcutRatio)}px`,
+    '--quick-shortcut-shell-size': `${Math.round(36 * shortcutRatio)}px`,
+    '--quick-shortcut-icon-wrap-size': `${Math.round(36 * shortcutRatio)}px`,
+    '--quick-shortcut-icon-size': `${Math.round(18 * shortcutRatio)}px`,
     '--quick-shortcut-label-size': `${Math.round(11 * shortcutRatio)}px`,
   };
 }
@@ -1483,7 +1483,7 @@ function renderQuickShortcutCard(shortcut) {
   const label = getShortcutLabel(shortcut);
   const safeLabel = themeEscapeHtml ? themeEscapeHtml(label) : label;
   const safeAriaLabel = themeEscapeHtmlAttribute ? themeEscapeHtmlAttribute(label) : label.replace(/"/g, '&quot;');
-  const iconData = themeGetIconSources ? themeGetIconSources({ url: shortcut.url }, 32) : { sources: [], hostname: '' };
+  const iconData = themeGetIconSources ? themeGetIconSources({ url: shortcut.url }, 64) : { sources: [], hostname: '' };
   const faviconUrl = iconData.sources[0] || '';
   const fallbackLabel = themeGetFallbackLabel(label, iconData.hostname);
   const safeId = themeEscapeHtmlAttribute ? themeEscapeHtmlAttribute(shortcut.id) : shortcut.id.replace(/"/g, '&quot;');
@@ -1553,15 +1553,25 @@ async function renderQuickShortcuts() {
   // rail now shows recent visits there instead, so hide the empty row.
   const section = document.getElementById('quickTabsSection');
   if (section) section.hidden = shortcuts.length === 0;
+  const syncBookmarksHeight = () => {
+    if (typeof syncBookmarksListHeight === 'function') syncBookmarksListHeight();
+  };
   if (!shortcuts.length) {
     lastQuickShortcutsRenderKey = '';
     if (list.innerHTML) list.innerHTML = '';
+    // Hiding the quick-links row frees vertical space; the bookmarks panel
+    // below should grow immediately, not on the next refresh.
+    requestAnimationFrame(syncBookmarksHeight);
     return;
   }
   const renderKey = `${JSON.stringify(shortcuts)}|${getQuickShortcutCols()}`;
   if (renderKey === lastQuickShortcutsRenderKey && list.innerHTML) return;
   lastQuickShortcutsRenderKey = renderKey;
   list.innerHTML = `${shortcuts.map(renderQuickShortcutCard).join('')}${renderQuickShortcutAddCard()}`;
+  // Adding/removing a shortcut can change the row count; re-measure the
+  // bookmarks panel in the same frame instead of waiting for a refresh.
+  requestAnimationFrame(syncBookmarksHeight);
+  setTimeout(syncBookmarksHeight, 120);
 }
 
 async function openShortcutEditorById(shortcutId, triggerEl = null) {

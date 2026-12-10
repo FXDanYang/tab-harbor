@@ -79,10 +79,10 @@
     --ui-font-24: 24px;
     --ui-font-28: 28px;
     --ui-font-40: 40px;
-    --quick-shortcut-card-size: 76px;
-    --quick-shortcut-shell-size: 40px;
-    --quick-shortcut-icon-wrap-size: 40px;
-    --quick-shortcut-icon-size: 22px;
+    --quick-shortcut-card-size: 72px;
+    --quick-shortcut-shell-size: 36px;
+    --quick-shortcut-icon-wrap-size: 36px;
+    --quick-shortcut-icon-size: 18px;
     --quick-shortcut-label-size: 11px;
     /* Clear scales both the minimum and the added fill. Scaling only the
        depth leaves menus opaque; scaling element opacity would fade text. */

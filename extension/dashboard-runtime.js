@@ -4890,11 +4890,11 @@ document.addEventListener('click', async (e) => {
     // Remember the expansion so drag commits and refreshes keep it open.
     const groupKey = String(cardEl?.dataset?.groupId || '');
     if (groupKey) expandedPageChipGroupKeys.add(groupKey);
-    // Keyboard activation should hand focus to the newly revealed rows
-    // instead of dropping it to the page body.
-    if (e.detail === 0) {
-      const firstHandle = collapsed[0]?.querySelector('[data-chip-drag-handle="tab"]');
-      if (firstHandle) firstHandle.focus();
+    // Keyboard activation hands the selection highlight to the first newly
+    // revealed row. Do not call focus() on its drag handle: the native focus
+    // ring drew a stray oval over the row (and fought the row highlight).
+    if (e.detail === 0 && collapsed[0] && typeof applyKeyboardElementFocus === 'function') {
+      applyKeyboardElementFocus(collapsed[0], cardEl);
     }
     return;
   }
@@ -5667,6 +5667,27 @@ document.addEventListener('click', (e) => {
 let keyboardFocusedChipKey = '';
 let keyboardFocusedGroupId = '';
 
+// Long-press policy for keyboard navigation:
+// - the first keydown moves immediately;
+// - holding the key repeats at the OS rate, but moves are capped to one per
+//   KEYBOARD_NAV_REPEAT_MS so smooth scrolling keeps up and every row still
+//   lands centered;
+// - navigation clamps at the first/last row or collection (no wrap);
+// - the F (minimal mode) toggle ignores repeats entirely.
+const KEYBOARD_NAV_REPEAT_MS = 80;
+let lastKeyboardNavAt = 0;
+
+function allowKeyboardNavRepeat(event) {
+  const now = performance.now();
+  if (!event.repeat) {
+    lastKeyboardNavAt = now;
+    return true;
+  }
+  if (now - lastKeyboardNavAt < KEYBOARD_NAV_REPEAT_MS) return false;
+  lastKeyboardNavAt = now;
+  return true;
+}
+
 function clearKeyboardElementFocus() {
   keyboardFocusedChipKey = '';
   keyboardFocusedGroupId = '';
@@ -5675,22 +5696,86 @@ function clearKeyboardElementFocus() {
 }
 
 function getVisibleKeyboardChips() {
-  return [...document.querySelectorAll('#openTabsMissions .page-chip[data-chip-sort-id]:not(.page-chip--collapsed)')];
+  return [...document.querySelectorAll(
+    '#openTabsMissions .page-chip[data-chip-sort-id]:not(.page-chip--collapsed), ' +
+    '#openTabsMissions .page-chip-overflow'
+  )];
 }
 
 function getVisibleKeyboardCards() {
   return [...document.querySelectorAll('#openTabsMissions .mission-card')];
 }
 
-function applyKeyboardElementFocus(targetChip, targetCard = null) {
+let keyboardScrollFrame = 0;
+
+function easeKeyboardScroll(t) {
+  return 1 - Math.pow(1 - t, 3);
+}
+
+/**
+ * Scroll one keyboard target into view with a capped, distance-aware duration.
+ * Native smooth scrolling takes a fixed speed, so a wrap from the top of the
+ * page to the bottom crawls; long hops here are capped to ~220 ms while
+ * single-row moves keep the calmer ~200 ms cadence.
+ */
+function scrollElementIntoView(el, block = 'center', { fast = false } = {}) {
+  if (!el) return;
+  if (prefersReducedMotion()) {
+    el.scrollIntoView({ behavior: 'auto', block });
+    return;
+  }
+  const rect = el.getBoundingClientRect();
+  const viewport = window.innerHeight || document.documentElement.clientHeight || 0;
+  if (!viewport) return;
+  const maxTop = Math.max(0, (document.documentElement.scrollHeight || 0) - viewport);
+  let targetTop;
+  if (block === 'center') {
+    targetTop = window.scrollY + rect.top + rect.height / 2 - viewport / 2;
+  } else if (block === 'start') {
+    targetTop = window.scrollY + rect.top;
+  } else {
+    if (rect.top >= 0 && rect.bottom <= viewport) return;
+    targetTop = rect.top < 0
+      ? window.scrollY + rect.top
+      : window.scrollY + rect.bottom - viewport;
+  }
+  targetTop = Math.max(0, Math.min(targetTop, maxTop));
+  const startTop = window.scrollY;
+  const distance = targetTop - startTop;
+  if (Math.abs(distance) < 1) return;
+
+  const isLongJump = fast || Math.abs(distance) > viewport * 1.2;
+  const duration = isLongJump
+    ? Math.min(220, Math.max(140, Math.round(140 + Math.abs(distance) * 0.03)))
+    : Math.min(300, Math.max(170, Math.round(170 + Math.abs(distance) * 0.12)));
+
+  if (keyboardScrollFrame) cancelAnimationFrame(keyboardScrollFrame);
+  const startedAt = performance.now();
+  const step = now => {
+    const progress = Math.min(1, (now - startedAt) / duration);
+    window.scrollTo(0, startTop + distance * easeKeyboardScroll(progress));
+    if (progress < 1) {
+      keyboardScrollFrame = requestAnimationFrame(step);
+    } else {
+      keyboardScrollFrame = 0;
+    }
+  };
+  keyboardScrollFrame = requestAnimationFrame(step);
+}
+
+function applyKeyboardElementFocus(targetChip, targetCard = null, { align = 'center', fast = false } = {}) {
   document.querySelectorAll('.page-chip.is-kb-focused, .mission-card.is-kb-focused, .group-nav-button.is-kb-focused')
     .forEach(el => el.classList.remove('is-kb-focused'));
 
+  const reveal = (el, block) => scrollElementIntoView(el, block, { fast });
+
   const card = targetChip ? targetChip.closest('.mission-card') : targetCard;
   if (targetChip) {
-    keyboardFocusedChipKey = String(targetChip.dataset.chipSortId || '');
+    keyboardFocusedChipKey = String(targetChip.dataset.chipSortId || targetChip.dataset.kbOverflowKey || '');
     targetChip.classList.add('is-kb-focused');
-    targetChip.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
+    // Vertical navigation keeps the focused row near the middle of the page;
+    // group jumps below align the card to the top instead.
+    if (align === 'center') reveal(targetChip, 'center');
   } else {
     keyboardFocusedChipKey = '';
   }
@@ -5717,31 +5802,73 @@ function applyKeyboardElementFocus(targetChip, targetCard = null) {
         }
       }
     }
-    if (!targetChip) {
-      card.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
+    if (align === 'group') {
+      // Switching collections centers the target group's first row. The card
+      // heading stays above it, so the eye lands on actual tabs rather than on
+      // the card's middle (which is empty for tall groups).
+      reveal(targetChip || targetCard || card, 'center');
+    } else if (!targetChip) {
+      reveal(card, 'nearest');
     }
   } else {
     keyboardFocusedGroupId = '';
   }
 }
 
+function expandOverflowChipFromKeyboard(chip) {
+  if (!chip) return;
+  const card = chip.closest('.mission-card');
+  const revealed = card ? [...card.querySelectorAll('.page-chip--collapsed')] : [];
+  chip.click();
+  if (revealed[0]) applyKeyboardElementFocus(revealed[0], card || null);
+}
+
 function resolveCurrentKeyboardChip() {
   if (!keyboardFocusedChipKey) return null;
-  return document.querySelector(`#openTabsMissions .page-chip[data-chip-sort-id="${CSS.escape(keyboardFocusedChipKey)}"]`);
+  const key = CSS.escape(keyboardFocusedChipKey);
+  return document.querySelector(`#openTabsMissions .page-chip[data-chip-sort-id="${key}"]`)
+    || document.querySelector(`#openTabsMissions .page-chip-overflow[data-kb-overflow-key="${key}"]`);
+}
+
+// Re-apply the keyboard highlight after the list re-renders (for example while
+// this window was in the background). Never scrolls: returning to the window
+// should keep the user's place, not move the page.
+function restoreKeyboardFocusHighlight() {
+  if (!keyboardFocusedChipKey) return;
+  const chip = resolveCurrentKeyboardChip();
+  if (!chip) {
+    keyboardFocusedChipKey = '';
+    return;
+  }
+  chip.classList.add('is-kb-focused');
+  const card = chip.closest('.mission-card');
+  if (!card) return;
+  card.classList.add('is-kb-focused');
+  const groupId = String(card.dataset.groupId || '');
+  if (!groupId) return;
+  const navBtn = document.querySelector(`.group-nav-button[data-nav-kind="open-tabs"][data-group-id="${CSS.escape(groupId)}"]`);
+  navBtn?.classList.add('is-kb-focused');
 }
 
 function moveKeyboardChipSelection(delta) {
   const chips = getVisibleKeyboardChips();
   if (!chips.length) return;
   const current = resolveCurrentKeyboardChip();
-  let nextIdx = delta > 0 ? 0 : chips.length - 1;
-  if (current) {
-    const idx = chips.indexOf(current);
-    if (idx !== -1) {
-      nextIdx = (idx + delta + chips.length) % chips.length;
-    }
+  if (!current) {
+    applyKeyboardElementFocus(chips[delta > 0 ? 0 : chips.length - 1], null, { fast: true });
+    return;
   }
-  applyKeyboardElementFocus(chips[nextIdx]);
+  const idx = chips.indexOf(current);
+  if (idx === -1) {
+    applyKeyboardElementFocus(chips[delta > 0 ? 0 : chips.length - 1], null, { fast: true });
+    return;
+  }
+  // Wrap around at the ends: up on the first row jumps to the last, down on
+  // the last jumps back to the first. Wrap hops skip the calm scroll cadence
+  // and use the capped fast duration so they do not crawl across the page.
+  const nextIdx = (idx + delta + chips.length) % chips.length;
+  const wrapped = Math.abs(nextIdx - idx) > 1;
+  applyKeyboardElementFocus(chips[nextIdx], null, { fast: wrapped });
 }
 
 function moveKeyboardGroupSelection(delta) {
@@ -5753,16 +5880,18 @@ function moveKeyboardGroupSelection(delta) {
     : (keyboardFocusedGroupId
       ? document.querySelector(`#openTabsMissions .mission-card[data-group-id="${CSS.escape(keyboardFocusedGroupId)}"]`)
       : null);
-  let nextIdx = delta > 0 ? 0 : cards.length - 1;
-  if (currentCard) {
-    const idx = cards.indexOf(currentCard);
-    if (idx !== -1) {
-      nextIdx = (idx + delta + cards.length) % cards.length;
-    }
+  const currentIdx = currentCard ? cards.indexOf(currentCard) : -1;
+  if (currentIdx === -1) {
+    const targetCard = cards[delta > 0 ? 0 : cards.length - 1];
+    const firstChip = targetCard?.querySelector('.page-chip[data-chip-sort-id]:not(.page-chip--collapsed)') || null;
+    applyKeyboardElementFocus(firstChip, targetCard, { align: 'group', fast: true });
+    return;
   }
+  const nextIdx = (currentIdx + delta + cards.length) % cards.length;
+  const wrapped = Math.abs(nextIdx - currentIdx) > 1;
   const targetCard = cards[nextIdx];
   const firstChip = targetCard?.querySelector('.page-chip[data-chip-sort-id]:not(.page-chip--collapsed)') || null;
-  applyKeyboardElementFocus(firstChip, targetCard);
+  applyKeyboardElementFocus(firstChip, targetCard, { align: 'group', fast: wrapped });
 }
 
 document.addEventListener('pointerdown', (e) => {
@@ -5837,6 +5966,7 @@ document.addEventListener('keydown', (e) => {
   }
   if ((e.key === 'f' || e.key === 'F') && !e.metaKey && !e.ctrlKey && !e.altKey) {
     e.preventDefault();
+    if (e.repeat) return;
     setZenMode(!zenModeEnabled);
     return;
   }
@@ -5844,21 +5974,25 @@ document.addEventListener('keydown', (e) => {
 
   if (e.key === 'j' || e.key === 'ArrowDown') {
     e.preventDefault();
+    if (!allowKeyboardNavRepeat(e)) return;
     moveKeyboardChipSelection(1);
     return;
   }
   if (e.key === 'k' || e.key === 'ArrowUp') {
     e.preventDefault();
+    if (!allowKeyboardNavRepeat(e)) return;
     moveKeyboardChipSelection(-1);
     return;
   }
-  if (e.key === ']') {
+  if (e.key === ']' || e.key === 'ArrowRight') {
     e.preventDefault();
+    if (!allowKeyboardNavRepeat(e)) return;
     moveKeyboardGroupSelection(1);
     return;
   }
-  if (e.key === '[') {
+  if (e.key === '[' || e.key === 'ArrowLeft') {
     e.preventDefault();
+    if (!allowKeyboardNavRepeat(e)) return;
     moveKeyboardGroupSelection(-1);
     return;
   }
@@ -5880,6 +6014,10 @@ document.addEventListener('keydown', (e) => {
 
   if (e.key === 'Enter') {
     e.preventDefault();
+    if (chip.dataset.action === 'expand-chips') {
+      expandOverflowChipFromKeyboard(chip);
+      return;
+    }
     const tabUrl = chip.dataset.tabUrl || '';
     const tabId = chip.dataset.tabId || '';
     if (tabUrl || tabId) void focusTab(tabUrl, tabId);
@@ -5887,6 +6025,10 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key === ' ') {
     e.preventDefault();
+    if (chip.dataset.action === 'expand-chips') {
+      expandOverflowChipFromKeyboard(chip);
+      return;
+    }
     const key = String(chip.dataset.chipSortId || '');
     if (key) togglePageChipSelection(key);
     return;
