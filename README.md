@@ -2,6 +2,14 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
+> **Personal fork notice** — This is a non-official fork of
+> [V-IOLE-T/tab-harbor](https://github.com/V-IOLE-T/tab-harbor), maintained by
+> [@FXDanYang](https://github.com/FXDanYang). The upstream project, design and
+> original code are by Han Zheng ([@V-IOLE-T](https://github.com/V-IOLE-T)) and
+> contributors, released under the MIT License. The upstream README is kept
+> below unchanged; see [CHANGELOG.md](CHANGELOG.md) for what this fork adds.
+> Please report fork-specific issues here rather than upstream.
+
 **A calmer Chrome new tab dashboard for open tabs, quick links, saved sessions, and lightweight todos.**
 
 Tab Harbor turns Chrome's new tab page into a place where you can keep working. You immediately see what is already open, what should be saved for later, and what still needs your attention.

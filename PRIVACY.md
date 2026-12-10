@@ -1,6 +1,6 @@
 # Privacy Policy for Tab Harbor
 
-Last updated: 2026-05-27
+Last updated: 2026-12-10
 
 Tab Harbor is a Chrome extension that turns the browser new tab page into a calmer workspace for open tabs, quick links, saved reads, and lightweight todos.
 
@@ -95,6 +95,16 @@ Used when the user enables Chrome tab group sync features so the extension can:
 
 Used to let Tab Harbor request and display site icons for tabs, saved sessions, and quick shortcuts more reliably.  
 This may include Chrome’s packaged favicon endpoint, a site’s own `favicon.ico`, or a fallback favicon service when no better icon is available.
+
+### `bookmarks`
+
+Used by the right-rail Bookmarks panel to read the browser bookmark tree (titles, URLs and folder structure) and to search it locally.  
+Bookmarks are never modified, uploaded, or stored outside the page; the panel keeps a bounded in-memory cache while the dashboard is open. A bookmark can be pinned as a quick link only when the user clicks the pin action.
+
+### `readingList`
+
+Used by the Reading list drawer to show the browser’s reading list, add open tabs to it, sync a saved group, or remove an entry — only on explicit user action.  
+Entries remain in Chrome’s own reading-list storage; Tab Harbor does not copy them to any external service.
 
 ## 5. Data storage and retention
 

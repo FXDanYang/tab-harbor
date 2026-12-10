@@ -2,6 +2,12 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
+> **个人分支说明** — 这是 [V-IOLE-T/tab-harbor](https://github.com/V-IOLE-T/tab-harbor)
+> 的非官方分支，由 [@FXDanYang](https://github.com/FXDanYang) 维护。上游项目、设计与原始代码
+> 来自 Han Zheng（[@V-IOLE-T](https://github.com/V-IOLE-T)）及贡献者，采用 MIT 许可证。
+> 下方保留上游 README 原文；本分支的改动见 [CHANGELOG.md](CHANGELOG.md)。
+> 与本分支相关的问题请提交到这里，而不是上游仓库。
+
 **一个更安静的新标签页工作台，把打开中的标签、快捷链接、已保存会话和轻量待办收进同一个顺手的空间里。**
 
 Tab Harbor 会把 Chrome 的新标签页变成一个可以继续工作的地方。你会先看到自己现在到底开了什么、哪些内容适合稍后保存成会话、还有哪些事情还没处理完。
