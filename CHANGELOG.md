@@ -4,6 +4,18 @@ This is a personal, non-official fork of
 [Tab Harbor](https://github.com/V-IOLE-T/tab-harbor) by Han Zheng (MIT).
 Version numbers below are fork versions, not upstream releases.
 
+## 3.0.1 — 2026-12-10
+
+### Fixed
+
+- Arrow-key navigation no longer bounces between the top icon strip and the
+  tab list on long pages. The matching circle is revealed by scrolling the
+  strip horizontally; the page itself only follows the focused row.
+
+### Changed
+
+- Brand icon is a transparent rounded square; README screenshots refreshed.
+
 ## 3.0.0 — 2026-12-10
 
 ### Added
