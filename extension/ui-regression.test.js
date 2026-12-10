@@ -492,7 +492,7 @@ test('3.0.0: group link copy, focus mode and quiet stale-tab cues', () => {
   assert.match(runtimeJs, /body\.classList\.toggle\('zen-mode', zenModeEnabled\)/);
   assert.match(runtimeJs, /if \(action === 'toggle-zen-mode'\)/);
   assert.match(runtimeJs, /e\.key === 'f' \|\| e\.key === 'F'/);
-  assert.match(runtimeJs, /\['f', '', runtimeT \? runtimeT\('shortcutKeyFocusMode'\) : 'Focus mode'\]/);
+  assert.match(runtimeJs, /\['f', '', runtimeT \? runtimeT\('shortcutKeyFocusMode'\) : 'Minimal mode'\]/);
   assert.match(css, /body\.zen-mode \.active-section/);
   assert.match(css, /body\.zen-mode \.dashboard-columns \{[\s\S]{0,80}max-width: 640px;/);
 

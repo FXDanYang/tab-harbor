@@ -419,7 +419,11 @@ async function renderDeferredColumn() {
     column.style.display = 'block';
     if (triggerStack) triggerStack.style.display = 'flex';
     if (todoTrigger) todoTrigger.style.display = 'inline-flex';
+    if (!deferredPanelOpen && document.activeElement instanceof HTMLElement && column.contains(document.activeElement)) {
+      document.activeElement.blur();
+    }
     column.classList.toggle('open', deferredPanelOpen);
+    column.inert = !deferredPanelOpen;
     column.setAttribute('aria-hidden', String(!deferredPanelOpen));
     if (todoTrigger) {
       todoTrigger.setAttribute('aria-expanded', String(deferredPanelOpen));
@@ -986,7 +990,11 @@ async function renderLeftRecentlyClosedColumn() {
   if (trigger) {
     trigger.setAttribute('aria-expanded', String(leftDrawerOpen));
   }
+  if (!leftDrawerOpen && document.activeElement instanceof HTMLElement && column.contains(document.activeElement)) {
+    document.activeElement.blur();
+  }
   column.classList.toggle('open', leftDrawerOpen);
+  column.inert = !leftDrawerOpen;
   column.setAttribute('aria-hidden', String(!leftDrawerOpen));
   if (overlay) {
     overlay.hidden = !leftDrawerOpen;

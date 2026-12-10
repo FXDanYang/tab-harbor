@@ -2609,6 +2609,9 @@ body.page-chip-list-dragging .page-chip.is-selected:not(.is-dragging) {
     color: var(--accent-amber);
     font-size: 9px;
     font-weight: 700;
+    line-height: 1;
+    white-space: nowrap;
+    overflow: hidden;
     letter-spacing: 0.3px;
 }
 
@@ -6087,6 +6090,9 @@ body.page-chip-drop-new-group .main-content {
     color: var(--theme-accent-strong);
     font-size: 8px;
     font-weight: 700;
+    line-height: 1;
+    white-space: nowrap;
+    overflow: hidden;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -6591,6 +6597,9 @@ body.page-chip-drop-new-group .main-content {
     color: var(--workspace-chip-text);
     font-size: 9px;
     font-weight: 700;
+    line-height: 1;
+    white-space: nowrap;
+    overflow: hidden;
     letter-spacing: 0.02em;
 }
 
@@ -7280,6 +7289,9 @@ body:is(.has-custom-background, .has-video-wallpaper) :is(
     color: var(--workspace-chip-text);
     font-size: 9px;
     font-weight: 700;
+    line-height: 1;
+    white-space: nowrap;
+    overflow: hidden;
 }
 
 .reading-list-item-text,
@@ -7858,10 +7870,15 @@ body.theme-tone-dark .left-drawer-shell {
    FOCUS MODE — keep the desk's quiet core: greeting, quote, search
    and quick links. The rest of the workspace recedes.
    ================================================================ */
+body.zen-mode .group-nav-list,
+body.zen-mode .tab-cleanup-banner,
 body.zen-mode .active-section,
 body.zen-mode .bookmarks-panel,
 body.zen-mode .recent-visits,
 body.zen-mode .drawer-trigger-stack,
+body.zen-mode .left-drawer-trigger-stack,
+body.zen-mode .left-drawer-column,
+body.zen-mode .left-drawer-overlay,
 body.zen-mode .deferred-column,
 body.zen-mode .deferred-overlay,
 body.zen-mode .page-chip-batch-bar,

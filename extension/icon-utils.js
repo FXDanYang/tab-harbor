@@ -167,7 +167,10 @@
         .slice(0, 2)
         .map(token => token[0]?.toUpperCase() || '');
       const joined = tokens.join('');
-      if (joined) return joined;
+      if (joined) {
+        // Non-ASCII / wide glyphs (e.g. CJK) exceed 14–16px badges when paired; keep a single character.
+        return /[^\x00-\x7F]/.test(joined) ? Array.from(joined)[0] : joined;
+      }
     }
 
     const cleanHost = hostname.replace(/^www\./, '');

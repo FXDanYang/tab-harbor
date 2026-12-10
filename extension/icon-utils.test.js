@@ -60,6 +60,8 @@ test('getGroupIcon falls back through origin and Google sources when tab has no 
 
 test('getFallbackLabel derives stable initials from labels and hosts', () => {
   assert.equal(getFallbackLabel('GitHub Issues', 'github.com'), 'GI');
+  assert.equal(getFallbackLabel('测试报告_全模块', ''), '测');
+  assert.equal(getFallbackLabel('启动命令.txt', ''), '启');
   assert.equal(getFallbackLabel('', 'www.wikipedia.org'), 'WI');
   assert.equal(getGoogleFaviconUrl('github.com', 16), 'https://www.google.com/s2/favicons?domain=github.com&sz=16');
   assert.equal(getPageOriginFaviconUrl('https://www.ict.ac.cn/yjsjy/zsxx/sszs/202605/t20260511_8199682.html'), 'https://www.ict.ac.cn/favicon.ico');

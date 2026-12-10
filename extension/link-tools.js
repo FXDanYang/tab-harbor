@@ -128,7 +128,7 @@ function setZenMode(enabled) {
   applyZenModeState();
   showToast(runtimeT
     ? runtimeT(next ? 'zenModeOn' : 'zenModeOff')
-    : (next ? 'Focus mode · press F to exit' : 'Focus mode off'));
+    : (next ? 'Minimal mode · press F to exit' : 'Minimal mode off'));
 }
 
 globalThis.TabHarborLinkTools = {

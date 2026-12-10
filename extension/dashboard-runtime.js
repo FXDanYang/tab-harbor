@@ -5690,7 +5690,7 @@ function applyKeyboardElementFocus(targetChip, targetCard = null) {
   if (targetChip) {
     keyboardFocusedChipKey = String(targetChip.dataset.chipSortId || '');
     targetChip.classList.add('is-kb-focused');
-    targetChip.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'nearest', block: 'nearest' });
+    targetChip.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
   } else {
     keyboardFocusedChipKey = '';
   }
@@ -5702,7 +5702,7 @@ function applyKeyboardElementFocus(targetChip, targetCard = null) {
     if (groupId) {
       const navBtn = document.querySelector(`.group-nav-button[data-nav-kind="open-tabs"][data-group-id="${CSS.escape(groupId)}"]`);
       navBtn?.classList.add('is-kb-focused');
-      navBtn?.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'nearest', inline: 'nearest', block: 'nearest' });
+      navBtn?.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', inline: 'nearest', block: 'nearest' });
     }
     if (!targetChip) {
       card.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });

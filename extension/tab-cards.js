@@ -295,7 +295,7 @@ function renderWorkspaceThemeTools() {
     : '';
   return `
     <div class="group-nav-tools">
-      <button class="header-theme-trigger header-zen-trigger${zenEnabled ? ' is-active' : ''}" id="zenModeTrigger" type="button" data-action="toggle-zen-mode" data-tooltip="${runtimeT ? runtimeT('zenMode') : 'Focus mode'}" aria-label="${runtimeT ? runtimeT('zenMode') : 'Focus mode'}" aria-pressed="${zenEnabled ? 'true' : 'false'}">
+      <button class="header-theme-trigger header-zen-trigger${zenEnabled ? ' is-active' : ''}" id="zenModeTrigger" type="button" data-action="toggle-zen-mode" data-tooltip="${runtimeT ? runtimeT('zenMode') : 'Minimal mode'}" aria-label="${runtimeT ? runtimeT('zenMode') : 'Minimal mode'}" aria-pressed="${zenEnabled ? 'true' : 'false'}">
         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor" aria-hidden="true">
           <circle cx="12" cy="12" r="8.25" opacity="0.55" />
           <circle cx="12" cy="12" r="3.5" />
@@ -387,21 +387,6 @@ function renderWorkspaceThemeTools() {
               </div>
             </div>
           </div>
-          <div class="theme-menu-section theme-menu-advanced-toggle-row">
-            <button class="theme-menu-advanced-toggle" type="button" data-action="toggle-theme-advanced" aria-expanded="${advancedOpen ? 'true' : 'false'}" aria-controls="themeMenuAppearancePanel">
-              <span>${runtimeT ? runtimeT('advancedSettings') : 'Fine-tuning'}</span>
-              <svg class="theme-menu-advanced-chevron" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
-                <path stroke-linecap="round" stroke-linejoin="round" d="m8.25 4.5 7.5 7.5-7.5 7.5" />
-              </svg>
-            </button>
-          </div>
-          <div class="theme-menu-section" data-advanced-section>
-            <div class="theme-menu-row theme-menu-row-inline-range">
-              <label class="theme-menu-label" for="themeWallpaperOverlayRange">${runtimeT ? runtimeT('wallpaperOverlayLabel') : 'Wallpaper overlay'}</label>
-              <input class="theme-range" id="themeWallpaperOverlayRange" type="range" min="0" max="100" step="1" value="${wallpaperPrefs.wallpaperOverlay}">
-              <div class="theme-range-value" id="themeWallpaperOverlayValue">${wallpaperPrefs.wallpaperOverlay}%</div>
-            </div>
-          </div>
           <div class="theme-menu-section" data-wallpaper-when="image"${activeBackgroundType === 'image' ? '' : ' style="display:none"'}>
             <div class="theme-menu-label">${runtimeT ? runtimeT('deskBackdrop') : 'Desk backdrop'}</div>
             <div class="theme-menu-actions">
@@ -428,6 +413,21 @@ function renderWorkspaceThemeTools() {
                 <button class="theme-language-option ${languagePreference === 'en' ? 'is-active' : ''}" type="button" data-action="select-language" data-language="en" aria-pressed="${languagePreference === 'en'}">${runtimeT ? runtimeT('languageEnglish') : 'English'}</button>
                 <button class="theme-language-option ${languagePreference === 'zh-CN' ? 'is-active' : ''}" type="button" data-action="select-language" data-language="zh-CN" aria-pressed="${languagePreference === 'zh-CN'}">${runtimeT ? runtimeT('languageChinese') : 'Chinese'}</button>
               </div>
+            </div>
+          </div>
+          <div class="theme-menu-section theme-menu-advanced-toggle-row">
+            <button class="theme-menu-advanced-toggle" type="button" data-action="toggle-theme-advanced" aria-expanded="${advancedOpen ? 'true' : 'false'}" aria-controls="themeMenuAppearancePanel">
+              <span>${runtimeT ? runtimeT('advancedSettings') : 'Fine-tuning'}</span>
+              <svg class="theme-menu-advanced-chevron" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="m8.25 4.5 7.5 7.5-7.5 7.5" />
+              </svg>
+            </button>
+          </div>
+          <div class="theme-menu-section" data-advanced-section>
+            <div class="theme-menu-row theme-menu-row-inline-range">
+              <label class="theme-menu-label" for="themeWallpaperOverlayRange">${runtimeT ? runtimeT('wallpaperOverlayLabel') : 'Wallpaper overlay'}</label>
+              <input class="theme-range" id="themeWallpaperOverlayRange" type="range" min="0" max="100" step="1" value="${wallpaperPrefs.wallpaperOverlay}">
+              <div class="theme-range-value" id="themeWallpaperOverlayValue">${wallpaperPrefs.wallpaperOverlay}%</div>
             </div>
           </div>
           <div class="theme-menu-section" data-advanced-section>

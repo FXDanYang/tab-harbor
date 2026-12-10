@@ -1476,7 +1476,7 @@ function detachSavedSessionTabToNewSession({
   });
 
   document.addEventListener('input', event => {
-    const inputEl = event.target.closest('.saved-session-rename-input');
+    const inputEl = event.target instanceof Element ? event.target.closest('.saved-session-rename-input') : null;
     if (!inputEl) return;
     syncSavedSessionRenameInputValue(inputEl);
   });
@@ -1498,7 +1498,7 @@ function detachSavedSessionTabToNewSession({
       void renderSavedTabsPage();
       return;
     }
-    const inputEl = event.target.closest('.saved-session-rename-input');
+    const inputEl = event.target instanceof Element ? event.target.closest('.saved-session-rename-input') : null;
     if (!inputEl || !savedSessionRenameState) return;
     if (event.key === 'Enter') {
       event.preventDefault();
@@ -1513,7 +1513,7 @@ function detachSavedSessionTabToNewSession({
   });
 
   document.addEventListener('focusout', event => {
-    const inputEl = event.target.closest('.saved-session-rename-input');
+    const inputEl = event.target instanceof Element ? event.target.closest('.saved-session-rename-input') : null;
     if (!inputEl || !savedSessionRenameState) return;
     const nextFocused = event.relatedTarget;
     if (nextFocused && nextFocused.closest?.('.mission-rename-form')) return;

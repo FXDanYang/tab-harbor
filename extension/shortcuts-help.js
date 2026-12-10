@@ -25,7 +25,7 @@ function renderShortcutsHelpGrid() {
     ['z', '', runtimeT ? runtimeT('shortcutKeySleepTab') : 'Sleep focused tab'],
     ['r', '', runtimeT ? runtimeT('shortcutKeyLeftDrawer') : 'Recently closed drawer'],
     ['d', '', runtimeT ? runtimeT('shortcutKeyRightDrawer') : 'Watchlist & notes drawer'],
-    ['f', '', runtimeT ? runtimeT('shortcutKeyFocusMode') : 'Focus mode'],
+    ['f', '', runtimeT ? runtimeT('shortcutKeyFocusMode') : 'Minimal mode'],
     ['Esc', '', runtimeT ? runtimeT('shortcutKeyDismiss') : 'Close panel or clear focus'],
     ['?', '', runtimeT ? runtimeT('shortcutKeyHelp') : 'Show this guide'],
   ];
